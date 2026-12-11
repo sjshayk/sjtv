@@ -936,6 +936,9 @@
     sourceDesc: { kind: 'builtin', label: 'World News', url: '' },
     hls: null,
     userPaused: false,
+    callPaused: false,
+    callPausedAt: 0,
+    callPausedUrl: '',
     skipTimer: null,
     skipGuard: {},
     switchAt: 0,
@@ -2088,7 +2091,12 @@
 
   var lastPlayAt = 0;
   function attemptPlay(seq, why){
-    if (seq !== playSeq || state.userPaused || !state.now) return;
+    // callPaused refuses here too: the permanent 'canplay' /
+    // 'loadedmetadata' listeners call attemptPlay with the live
+    // playSeq, so without this check a stream event mid-call
+    // would restart playback the call pause just stopped.
+    // Deliberate play paths clear the call pause first.
+    if (seq !== playSeq || state.userPaused || state.callPaused || !state.now) return;
     if (isPlaying()) return;
 
     if (playPending && Date.now() - playPendingAt < 1200) return;
@@ -2258,6 +2266,9 @@
     state.index = i;
     state.now = ch;
     state.userPaused = false;
+    // A channel switch is a deliberate play: it cancels any
+    // outstanding call pause instead of being blocked by it.
+    clearCallPauseState();
     state.switching = true;
     state.msRepublishDone = false;
     // Publish the new channel's Media Session metadata BEFORE the old
@@ -2474,6 +2485,9 @@
   var LONG_PAUSE_MS = 45000;
   function resumeRemote(){
     state.userPaused = false;
+    // A deliberate remote play (Control Center / media keys)
+    // cancels any outstanding call pause.
+    clearCallPauseState();
     playPending = false;
     var ch = state.now;
     if (!ch){ tryPlay(true); return; }
@@ -2539,6 +2553,9 @@
     state.playedThisSwitch = true;
     state.switching = false;
     state.hlsNetFails = 0;
+    // Arm call detection now that playback is actually running
+    // (see the call-interruption section below).
+    armAudioInterruptions();
 
     if (boot.phase === 1 || boot.phase === 2){
       if (!soundIsOn()){ boot.phase = 3; showSoundPill(); }
@@ -2587,6 +2604,16 @@
     updatePlayIcon();
     showControls();
     state.pausedAt = Date.now();
+    // If the system itself paused the element while the audio
+    // session is interrupted (a call taking over), record it as
+    // a call pause even if the statechange handler has not run
+    // yet, so the end of the call resumes it. Routed through
+    // noteAudioInterruption, whose visibility guard makes this
+    // a no-op for a swipe-up: that pause arrives with the page
+    // already hidden and is ignored entirely.
+    if (!state.callPaused && !state.userPaused && audioCtx && audioCtx.state === 'interrupted'){
+      noteAudioInterruption();
+    }
     holdMediaSession();
   });
   video.addEventListener('emptied', function(){
@@ -2595,24 +2622,289 @@
   });
   video.addEventListener('ended', function(){ nextChannel(); });
 
-  // Background play (diagnostic build, restoring the October
-  // model): the video element carries the sound, and NOTHING in
-  // this page pauses playback when SJTV leaves the foreground.
-  // There is no call detection of any kind and no handler for
-  // the page going away, losing focus, or being frozen — a
-  // swipe up is simply not an event this page reacts to, so a
-  // channel playing with sound is left entirely to iOS, which
-  // keeps it playing in the background with Control Center
-  // controls, exactly as it did in October. The only pauses
-  // left in the page are deliberate ones (bottom bar, tap zone,
-  // Menu mini-bar, Control Center / media keys), a channel
-  // switch, and a stream error. Trade-off, accepted for this
-  // test: a real phone call will NOT pause SJTV — that is also
-  // the October behaviour. If background play works again on
-  // the phone, call handling can be re-added later in a form
-  // that can only fire on a real call, never on backgrounding;
-  // if it still fails with every pause mechanism gone, no page
-  // code is killing it and the limit is the platform's.
+  // Background play + call pause. The v68 diagnostic proved the
+  // old call-pause machinery was what killed background play:
+  // with every pause mechanism stripped out, a swipe-up leaves
+  // the channel playing with sound on both the artifact and
+  // the GitHub page, exactly as in October. That behaviour is
+  // the invariant this section must not break:
+  //
+  //   HARD RULE: leaving the foreground NEVER pauses playback.
+  //   There is no pause path on the page hiding, losing focus,
+  //   being frozen, or unloading — a swipe-up is not an event
+  //   this page reacts to, so iOS simply keeps the channel
+  //   playing in the background with Control Center controls.
+  //
+  // Call pause is restored on top of that, in a form that can
+  // only fire on a real call. Detection is the AudioContext
+  // 'interrupted' state (armed when playback starts, as in the
+  // original Oct 24 fix): iOS interrupts the context when a
+  // call takes over the phone's audio session, and hands it
+  // back ('running') when the call ends. But backgrounding can
+  // interrupt the context too, so every interruption signal
+  // passes through noteAudioInterruption's visibility guard
+  // before it may pause anything:
+  //
+  //   - document.visibilityState must be 'visible' at the
+  //     moment the interruption fires, AND
+  //   - the page must not have hidden in the last 3 seconds,
+  //     and must have been continuously visible for 3 seconds,
+  //     AND
+  //   - the context must have been seen 'running' while the
+  //     page was visible since it last hid (audioArmed), AND
+  //   - no fullscreen exit in the last 2.5 seconds (that
+  //     handover reconfigures the audio session and can flip
+  //     the context with no call anywhere).
+  //
+  // A real incoming/outgoing call while watching leaves the
+  // page visible — the call banner overlays Safari — so it
+  // passes the guard and pauses. A swipe-up hides the page
+  // first, so any interruption that fires while hidden, or in
+  // the window around hiding or returning, is ignored
+  // entirely: no pause, no latched state, nothing to resume
+  // from. The visibilitychange listener below only timestamps
+  // the hide (to feed the guard) and, on return, resumes a
+  // call pause that was latched while visible — it never
+  // pauses, and with no call pause outstanding a return does
+  // nothing to playback, exactly as in v68.
+  //
+  // A call pause lives in its own state (state.callPaused),
+  // never touches userPaused, and attemptPlay refuses to run
+  // under it so stream events cannot restart playback mid-
+  // call. When the context returns to 'running' the channel
+  // auto-resumes at the live edge, reloading after a long
+  // call. A deliberate pause (or play, or channel switch)
+  // clears the call pause, so it always wins and stays put.
+  var audioCtx = null;
+  var audioArmed = false;
+  var lastHiddenAt = 0;
+  var visibleSince = Date.now();
+  var callSuspendedSince = 0;
+  var CALL_GUARD_MS = 3000;
+  var CALL_FS_GUARD_MS = 2500;
+  function armAudioInterruptions(){
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioCtx){
+        audioCtx = new AC();
+        audioCtx.addEventListener('statechange', onAudioInterruption);
+        // Keep the context actually rendering: a looping silent
+        // buffer through a zero gain. A context that renders
+        // nothing is a weak interruption target — iOS can leave
+        // it out of the audio session entirely, and a context
+        // stuck in 'suspended' is never interrupted at all, so
+        // an incoming call fires no event and SJTV plays
+        // straight through it. A rendering context belongs to
+        // the session, so a call takes it over and the
+        // statechange above fires.
+        try {
+          var silenceBuf = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate);
+          var silenceSrc = audioCtx.createBufferSource();
+          silenceSrc.buffer = silenceBuf;
+          silenceSrc.loop = true;
+          var silenceGain = audioCtx.createGain();
+          silenceGain.gain.value = 0;
+          silenceSrc.connect(silenceGain);
+          silenceGain.connect(audioCtx.destination);
+          silenceSrc.start();
+        } catch(e){}
+      }
+      if (audioCtx.state === 'running'){
+        if (document.visibilityState === 'visible') audioArmed = true;
+      } else if (audioCtx.state === 'suspended' && !state.callPaused){
+        var r = audioCtx.resume();
+        if (r && typeof r.then === 'function'){
+          r.then(function(){
+            if (audioCtx && audioCtx.state === 'running' &&
+                document.visibilityState === 'visible') audioArmed = true;
+          }, function(){});
+        }
+      }
+    } catch(e){}
+  }
+  function clearCallPauseState(){
+    state.callPaused = false;
+    state.callPausedAt = 0;
+    state.callPausedUrl = '';
+    callSuspendedSince = 0;
+  }
+  function beginCallPause(){
+    if (!state.now || video.ended) return;
+    if (state.userPaused) return;
+    if (state.callPaused){
+      try { if (!video.paused) video.pause(); } catch(e){}
+      return;
+    }
+    var wasPlaying = !video.paused && !video.ended;
+    // iOS may pause the element itself when a call arrives,
+    // before any handler runs. That system pause (played, not
+    // deliberately paused, a channel loaded) is still a call
+    // pause to resume from — not a reason to do nothing.
+    var systemPaused = video.paused && state.playedThisSwitch && !!state.playingSince;
+    if (!wasPlaying && !systemPaused) return;
+    state.callPaused = true;
+    state.callPausedAt = Date.now();
+    state.callPausedUrl = state.now.url;
+    state.switching = false;
+    playLog('call interruption while visible — pausing playback; will resume when the call ends');
+    // Cancel in-flight play/watchdog work so nothing restarts
+    // the stream mid-call, but leave userPaused untouched:
+    // this is not a deliberate pause, and the resume paths
+    // must stay unblocked.
+    playSeq++; clearPlayTimers(); hideTapPlay();
+    clearTimeout(state.watchdogTimer);
+    clearTimeout(state.skipTimer);
+    try { video.pause(); } catch(e){}
+    spinner.classList.remove('on');
+    showStageMsg('Paused for a call — playback will resume when the call ends', false);
+    if ('mediaSession' in navigator){
+      try {
+        if (!navigator.mediaSession.metadata && state.now) setMediaSession(state.now);
+        navigator.mediaSession.playbackState = 'paused';
+      } catch(e){}
+    }
+    updatePlayIcon();
+  }
+  function endCallPause(reason){
+    if (!state.callPaused) return;
+    if (state.userPaused){ clearCallPauseState(); return; }
+    if (!state.now || (state.callPausedUrl && state.now.url !== state.callPausedUrl)){ clearCallPauseState(); return; }
+    if (document.visibilityState !== 'visible'){
+      // The call was taken full-screen and ended while SJTV is
+      // still in the background: resume is deferred until the
+      // page is visible again (the visibilitychange listener
+      // below), never started sight-unseen in the background.
+      playLog('call ended (' + reason + ') but SJTV is still hidden — resume deferred until it is visible again');
+      return;
+    }
+    if (audioCtx && audioCtx.state === 'interrupted') return;
+    var pausedFor = state.callPausedAt ? (Date.now() - state.callPausedAt) : 0;
+    var ch = state.now;
+    clearCallPauseState();
+    showStageMsg('', false);
+    playLog('call ended (' + reason + ') after ' + pausedFor + 'ms — resuming ' + ch.name);
+    if (audioCtx && audioCtx.state === 'suspended'){
+      try { var rr = audioCtx.resume(); if (rr && typeof rr.catch === 'function') rr.catch(function(){}); } catch(e){}
+    }
+    // A long call expires the live position, exactly like a
+    // long remote pause: reload the channel rather than play
+    // a stale position that will stall.
+    if (pausedFor > LONG_PAUSE_MS){
+      remoteKeepMuted = true;
+      if (reloadCurrentChannel()) return;
+    }
+    state.userPaused = false;
+    try { seekToLiveEdge(); publishResumeSession(); } catch(e){}
+    attemptPlay(playSeq, 'call-ended');
+    [400, 1200, 2500].forEach(function(ms){
+      setTimeout(function(){
+        if (state.userPaused || state.callPaused) return;
+        if (!state.now || state.now !== ch) return;
+        if (isPlaying() || !video.paused) return;
+        try { seekToLiveEdge(); } catch(e){}
+        attemptPlay(playSeq, 'call-ended-retry');
+      }, ms);
+    });
+    setTimeout(function(){
+      if (state.userPaused || state.callPaused) return;
+      if (!state.now || state.now !== ch) return;
+      if (isPlaying() || !video.paused) return;
+      playLog('call resume did not take — reloading ' + ch.name);
+      remoteKeepMuted = true;
+      reloadCurrentChannel();
+    }, 4200);
+  }
+  // The one gate every audio-interruption signal passes
+  // through (statechange, the detection poll, and the video
+  // 'pause' check). See the visibility guard at the top of
+  // this section: an interruption that fails any part of it
+  // is ignored entirely — no pause is recorded and nothing
+  // is latched. The poll re-checks while the context stays
+  // interrupted, so a genuine call that lands inside a guard
+  // window (just after returning to SJTV, or just after a
+  // fullscreen exit) is still caught once the window passes,
+  // while a backgrounding interruption — context restored on
+  // return, or never armed since the hide — never is.
+  function noteAudioInterruption(){
+    if (state.callPaused || state.userPaused || state.switching || !state.now) return;
+    var now = Date.now();
+    if (document.visibilityState !== 'visible') return;
+    if (!audioArmed) return;
+    if (lastHiddenAt && now - lastHiddenAt < CALL_GUARD_MS) return;
+    if (now - visibleSince < CALL_GUARD_MS) return;
+    if ((lastFsExitAt || 0) && now - lastFsExitAt < CALL_FS_GUARD_MS) return;
+    beginCallPause();
+  }
+  function onAudioInterruption(){
+    if (!audioCtx) return;
+    if (audioCtx.state === 'interrupted'){ noteAudioInterruption(); return; }
+    if (audioCtx.state === 'running'){
+      if (document.visibilityState === 'visible') audioArmed = true;
+      if (state.callPaused) endCallPause('audio-restored');
+    }
+  }
+  // Detection poll: if the statechange event was missed or
+  // coalesced while the context moved to 'interrupted',
+  // notice it here instead of playing through the whole
+  // call. The visibility guard in noteAudioInterruption
+  // applies exactly as for the event, so this poll can
+  // never pause a backgrounded page.
+  setInterval(function(){
+    if (state.callPaused || state.userPaused || !state.now) return;
+    if (!audioCtx || audioCtx.state !== 'interrupted') return;
+    noteAudioInterruption();
+  }, 700);
+  // Safety net for the resume: on some iOS versions the
+  // context settles back to 'suspended' (not 'running') when
+  // a call ends, and no further statechange fires until it
+  // is resumed. While a call pause is outstanding and SJTV
+  // is visible, revive the context; once it is running — or
+  // has sat suspended, which is not a call state, for a
+  // couple of seconds — resume the channel.
+  setInterval(function(){
+    if (!state.callPaused){ callSuspendedSince = 0; return; }
+    if (document.visibilityState !== 'visible') return;
+    if (audioCtx && audioCtx.state === 'interrupted'){ callSuspendedSince = 0; return; }
+    if (document.hasFocus && !document.hasFocus()) return;
+    if (audioCtx && audioCtx.state === 'suspended'){
+      if (!callSuspendedSince) callSuspendedSince = Date.now();
+      try { var pr = audioCtx.resume(); if (pr && typeof pr.catch === 'function') pr.catch(function(){}); } catch(e){}
+      if (Date.now() - callSuspendedSince < 2000) return;
+    }
+    endCallPause('audio-poll');
+  }, 1000);
+  // The ONLY visibilitychange listener in the page, and it
+  // never pauses anything. Hiding just timestamps the hide
+  // and disarms call detection, so an interruption caused
+  // by backgrounding can never pass the guard above.
+  // Returning resumes a call pause latched while visible
+  // (a call taken full-screen, ended in the Phone app);
+  // with no call pause outstanding it does nothing at all,
+  // preserving the v68 background behaviour untouched.
+  document.addEventListener('visibilitychange', function(){
+    if (document.visibilityState === 'visible'){
+      visibleSince = Date.now();
+      if (state.callPaused){
+        setTimeout(function(){ endCallPause('visible-again'); }, 250);
+      }
+    } else {
+      lastHiddenAt = Date.now();
+      audioArmed = false;
+    }
+  });
+  // The context only reaches 'running' when resume() is
+  // called inside a real user gesture. Playback started by
+  // autoplay or stream events may never provide one, leaving
+  // the context 'suspended' — and iOS never interrupts a
+  // suspended context, which would leave an incoming call
+  // (banner up, page visible throughout) with no detector.
+  // Re-arm on every gesture anywhere on the page, so by the
+  // time any call can arrive the context is running and
+  // interruptible. Arming never touches playback.
+  ['pointerdown', 'touchend'].forEach(function(evtName){
+    document.addEventListener(evtName, function(){ armAudioInterruptions(); }, { capture: true, passive: true });
+  });
 
   function onStreamDead(reason){
     // While the page is hidden, a startup watchdog expiring is
@@ -2688,9 +2980,15 @@
     }
     if (video.paused){
       state.userPaused = false;
+      // A deliberate play cancels any outstanding call pause.
+      clearCallPauseState();
       tryPlay();
     } else {
       state.userPaused = true;
+      // A deliberate pause cancels auto-resume: if this pause
+      // lands during a call pause, the end of the call must
+      // not restart playback.
+      clearCallPauseState();
       playSeq++;
       clearPlayTimers();
       hideTapPlay();
@@ -2880,6 +3178,8 @@
   }
 
   function pauseDeliberately(){
+    // A deliberate pause cancels auto-resume after a call.
+    clearCallPauseState();
     state.userPaused = true; state.switching = false; playSeq++; clearPlayTimers(); hideTapPlay(); video.pause();
     holdMediaSession();
   }
@@ -2997,6 +3297,8 @@
 
   $('tapPlay').addEventListener('click', function(){
     state.userPaused = false;
+    // A deliberate tap-to-play cancels any outstanding call pause.
+    clearCallPauseState();
     endBoot(true);
     hideTapPlay();
     spinner.classList.add('on');
