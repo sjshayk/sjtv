@@ -4,6 +4,14 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="color-scheme" content="light dark" />
+<script>
+/* Theme: before the user ever picks one, the page follows the system
+   preference via the prefers-color-scheme rules below. Once they tap
+   the top-bar dark-mode toggle, the choice is stored in the existing
+   sjtv-state-v1 localStorage state; this early script re-applies it
+   before first paint so a reload never flashes the wrong theme. */
+(function(){try{var r=localStorage.getItem('sjtv-state-v1');if(!r)return;var t=(JSON.parse(r)||{}).theme;if(t==='dark'||t==='light'){document.documentElement.setAttribute('data-theme',t);document.documentElement.style.colorScheme=t;}}catch(e){}})();
+</script>
 <!-- Publish keep list (repo-root files preserved on page refresh/export): manifest.json, playlists/, apple-touch-icon.png -->
 <title>SJTV LIVE</title>
 <meta name="apple-mobile-web-app-title" content="SJTV LIVE" />
@@ -43,6 +51,27 @@
       --text:#141a1f; --muted:#5b6771; --faint:#8a959f;
       --chip:#eceff1; --input:#f4f6f7; --shadow:0 10px 26px rgba(20,30,40,.12);
     }
+  }
+  /* Manual theme override (top-bar dark-mode toggle): once the user
+     picks a mode, data-theme on <html> wins over the system
+     preference in both directions — the attribute selectors outrank
+     the plain :root rules above, including the light media query —
+     and color-scheme keeps scrollbars and form controls in step.
+     With no data-theme set, nothing here applies and the page
+     follows the system exactly as before. Every surface (channel
+     list, TV Guide, Menu panel, bottom bar, wide layout) already
+     paints from these same variables, so the whole page switches. */
+  :root[data-theme="light"]{
+    --bg:#eef0f2; --panel:#ffffff; --panel2:#f5f6f7; --line:#dde2e6;
+    --text:#141a1f; --muted:#5b6771; --faint:#8a959f;
+    --chip:#eceff1; --input:#f4f6f7; --shadow:0 10px 26px rgba(20,30,40,.12);
+    color-scheme:light;
+  }
+  :root[data-theme="dark"]{
+    --bg:#0e1114; --panel:#161b20; --panel2:#1d232a; --line:#2a323b;
+    --text:#f2f4f6; --muted:#9aa7b1; --faint:#6b7883;
+    --chip:#232b33; --input:#10151a; --shadow:0 10px 30px rgba(0,0,0,.45);
+    color-scheme:dark;
   }
   *{box-sizing:border-box}
   html,body{margin:0;padding:0}
@@ -109,8 +138,15 @@
   .pill b{color:var(--text)}
   #srcPill{flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 
-  #wakeBtn{flex:none; width:38px; height:38px; padding:0; justify-content:center; border-radius:50%}
-  #wakeBtn svg{width:20px; height:20px}
+  #themeBtn{flex:none; width:38px; height:38px; padding:0; justify-content:center; border-radius:50%}
+  #themeBtn svg{width:20px; height:20px}
+  /* The toggle's icon shows the current state: sun while light mode
+     is in effect, moon once dark mode is on (.dark-on is synced by
+     the script from the effective theme, system or chosen). */
+  #themeBtn .ic-sun{display:block}
+  #themeBtn .ic-moon{display:none}
+  #themeBtn.dark-on .ic-sun{display:none}
+  #themeBtn.dark-on .ic-moon{display:block}
   #guideBtn{flex:none; width:38px; height:38px; padding:0; justify-content:center; border-radius:50%}
   #guideBtn svg{width:20px; height:20px}
   .btn{
@@ -142,8 +178,8 @@
   .layout>*{min-width:0}
   .layout>*+*{margin-top:10px}
 
-  /* Pinned top block: the header row (playlist selector, brightness and
-     Menu button), the video player, the now-playing bar, the
+  /* Pinned top block: the header row (playlist pill, guide, theme
+     toggle and Menu buttons), the video player, the now-playing bar, the
      All/Favorites tabs, the search box and the group filter pin
      together at the top of the screen as one solid sticky block. The
      document scrolls beneath it — the solid background and stacking
@@ -479,9 +515,9 @@
      centred alone above the video, the video at 16:9 filling the
      column width, and the now-playing bar. The RIGHT column (25%) is
      a channel-list window spanning the full viewport height: the
-     playlist pill, the keep-screen-on and Menu buttons sit at its
-     top in a .head-actions row — pill first, immediately before the
-     keep-screen-on button — above the All/Favorites tabs, search
+     playlist pill, the guide, theme-toggle and Menu buttons sit at
+     its top in a .head-actions row — pill first — above the
+     All/Favorites tabs, search
      box and group filter, and the numbered channel rows scroll inside
      the window's own scroll area — the document itself never scrolls
      in this layout. Below 1024px (phones, portrait iPad) none of
@@ -526,15 +562,15 @@
     }
     .pinned-top{display:contents}
     /* Left column header: SJTV LIVE stays here, centred alone above
-       the video (the script moves the playlist pill, the
-       keep-screen-on and Menu buttons into the right column). The
+       the video (the script moves the playlist pill, the guide,
+       theme-toggle and Menu buttons into the right column). The
        bar is given the height of the right window's button band
        (10px controls padding + the 38px buttons) so the header row
        reads as one line across the top. */
     .topbar{grid-area:top; align-self:start; min-width:0; justify-content:center; position:relative; min-height:58px}
     .topbar .spacer{display:none}
     /* Right column header actions row: playlist pill first, then
-       keep-screen-on + Menu, moved here by the script while the wide
+       guide + theme toggle + Menu, moved here by the script while the wide
        layout is active. The pill truncates with an ellipsis when the
        playlist name is too long for the 25% column — its base rule
        already gives it flex:0 1 auto with min-width:0 and hidden
@@ -566,7 +602,7 @@
     /* Menu panel over the right window: same column width and right
        edge as the channel-list window below it (wrap padding 14px +
        gap 14px + 3fr/1fr split of the remaining width), dropped just
-       below the keep-screen-on / Menu button row, and tall enough to
+       below the header button row, and tall enough to
        end exactly at the window's bottom edge (12px above the
        viewport bottom) — never wider, never spilling over the video. */
     .menu-panel{
@@ -599,8 +635,9 @@
     <button class="btn" id="guideBtn" type="button" title="TV Guide" aria-label="TV Guide">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M9 10v9M15 10v9"/></svg>
     </button>
-    <button class="btn" id="wakeBtn" type="button" title="Keep the screen on" aria-label="Keep screen on">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    <button class="btn" id="themeBtn" type="button" title="Dark mode" aria-label="Dark mode" aria-pressed="false">
+      <svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      <svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
     </button>
     <button class="btn" id="menuBtn" type="button" aria-label="Menu" aria-haspopup="true" aria-expanded="false" aria-controls="menuPanel" title="Menu — playlists, saved lists and favorites">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
@@ -922,7 +959,8 @@
     epgFor: '',
     epgData: null,
     guideOpen: false,
-    guideStart: 0
+    guideStart: 0,
+    themePref: ''
   };
 
   var STORE_KEY = 'sjtv-state-v1';
@@ -940,6 +978,7 @@
       view: state.view,
       globalName: state.globalName,
       muted: state.mutePref,
+      theme: state.themePref || '',
       nowUrl: state.now ? state.now.url : ''
     };
     try {
@@ -959,6 +998,35 @@
     } catch(e){ return null; }
   }
   window.addEventListener('pagehide', saveState);
+
+  // Dark-mode toggle (top bar, in the slot the keep-screen-on button
+  // used to occupy). state.themePref is '' until the user taps the
+  // toggle — while it is empty no data-theme is set and the page
+  // follows the system preference; once set ('dark' / 'light') it
+  // overrides the system and is persisted by saveState() above.
+  var themeMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+  function effectiveTheme(){
+    if (state.themePref === 'dark' || state.themePref === 'light') return state.themePref;
+    return (themeMq && themeMq.matches) ? 'light' : 'dark';
+  }
+  function applyTheme(){
+    var root = document.documentElement;
+    if (state.themePref === 'dark' || state.themePref === 'light'){
+      root.setAttribute('data-theme', state.themePref);
+      root.style.colorScheme = state.themePref;
+    } else {
+      root.removeAttribute('data-theme');
+      root.style.colorScheme = '';
+    }
+    var btn = document.getElementById('themeBtn');
+    if (btn){
+      var dark = effectiveTheme() === 'dark';
+      btn.classList.toggle('dark-on', dark);
+      btn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+      btn.setAttribute('aria-label', dark ? 'Dark mode on — switch to light mode' : 'Dark mode off — switch to dark mode');
+      btn.title = dark ? 'Dark mode on — switch to light mode' : 'Dark mode off — switch to dark mode';
+    }
+  }
 
   function indexOfUrl(list, url){
     for (var i = 0; i < list.length; i++) if (list[i].url === url) return i;
@@ -1399,10 +1467,9 @@
   // the top of the channel section inside the right-hand window (as
   // a row-1 grid item its height sized the shared first row and left
   // a tall gap between the left column's header and the video), and
-  // the playlist pill, the keep-screen-on and Menu buttons move into
-  // a .head-actions row at the top of those controls — pill first,
-  // then the TV Guide button immediately before the keep-screen-on
-  // button — leaving SJTV LIVE
+  // the playlist pill, the TV Guide, theme-toggle and Menu buttons
+  // move into a .head-actions row at the top of those controls —
+  // pill first — leaving SJTV LIVE
   // centred alone over the video in the left column.
   // Below the breakpoint everything is moved back into .pinned-top in
   // its original order, so the phone layout's DOM is exactly what it
@@ -1417,8 +1484,8 @@
     var layout = document.querySelector('.layout');
     var topbar = document.querySelector('.topbar');
     var chanControls = document.querySelector('.chan-controls');
-    var wakeBtn = $('wakeBtn'), menuBtn = $('menuBtn'), srcPill = $('srcPill'), guideBtn = $('guideBtn');
-    if (!pinnedTop || !wrap || !layout || !topbar || !chanControls || !wakeBtn || !menuBtn || !srcPill || !guideBtn) return;
+    var themeBtn = $('themeBtn'), menuBtn = $('menuBtn'), srcPill = $('srcPill'), guideBtn = $('guideBtn');
+    if (!pinnedTop || !wrap || !layout || !topbar || !chanControls || !themeBtn || !menuBtn || !srcPill || !guideBtn) return;
     if (wide){
       wrap.insertBefore(topbar, layout);
       // The list controls nest at the top of the channel section,
@@ -1433,7 +1500,7 @@
       headActionsEl.className = 'head-actions';
       headActionsEl.appendChild(srcPill);
       headActionsEl.appendChild(guideBtn);
-      headActionsEl.appendChild(wakeBtn);
+      headActionsEl.appendChild(themeBtn);
       headActionsEl.appendChild(menuBtn);
       chanControls.insertBefore(headActionsEl, chanControls.firstChild);
     } else {
@@ -1443,7 +1510,7 @@
       if (tbSpacer) topbar.insertBefore(srcPill, tbSpacer);
       else topbar.appendChild(srcPill);
       topbar.appendChild(guideBtn);
-      topbar.appendChild(wakeBtn);
+      topbar.appendChild(themeBtn);
       topbar.appendChild(menuBtn);
       if (headActionsEl && headActionsEl.parentNode) headActionsEl.parentNode.removeChild(headActionsEl);
       headActionsEl = null;
@@ -1988,6 +2055,7 @@
     if (unmute && boot.muted && !state.mutePref) video.muted = false;
     boot.phase = 0;
     boot.muted = false;
+    syncMuteUI();
     hideSoundPill();
   }
 
@@ -1996,6 +2064,7 @@
     boot.phase = 2;
     boot.muted = true;
     video.muted = true;
+    syncMuteUI();
     playLog('boot autoplay: with-sound play blocked — falling back to muted autoplay');
 
     state.switchAt = Date.now();
@@ -2189,8 +2258,12 @@
     // playlist loads, boot autoplay — starts muted while it is on,
     // whatever the boot/remote paths above decided about sound.
     if (state.mutePref) video.muted = true;
+    syncMuteUI();
     state.index = i;
     state.now = ch;
+    // Foreground shadow (v66) follows the switch at once, so it
+    // is rolling with the new channel before any swipe-up.
+    try { bgShadowRetarget(); } catch(e){}
     state.userPaused = false;
     clearCallPauseState();
     state.switching = true;
@@ -2323,6 +2396,7 @@
     saveState();
     announce(ch, i);
     setMediaSession(ch);
+    bgRetarget(ch);
 
     focusStage();
 
@@ -2412,6 +2486,10 @@
     clearCallPauseState();
     state.userPaused = false;
     playPending = false;
+    // While handed off to background audio and still hidden, the
+    // Control Center Play button resumes the audio element — the
+    // video path below cannot play in a hidden page.
+    if (document.hidden && bgModeActive() && bgResumeAudio()) return;
     var ch = state.now;
     if (!ch){ tryPlay(true); return; }
     var stale = !video.currentSrc || !!video.error || video.networkState === 3;
@@ -2487,9 +2565,14 @@
       if (video.muted){ boot.phase = 3; showSoundPill(); }
       else { boot.phase = 0; hideSoundPill(); }
     }
+    syncMuteUI();
     updatePlayIcon();
     scheduleControlsHide();
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+    // Foreground shadow (v66): keep the background-audio element
+    // rolling muted alongside the video, so a swipe-up hands off
+    // to an element that is already playing.
+    try { bgShadowStart(); } catch(e){}
 
     if (state.now){
       // One forced republish per switch, now that the new stream is
@@ -2509,7 +2592,7 @@
     }
   });
   video.addEventListener('volumechange', function(){
-
+    syncMuteUI();
     if (boot.phase === 3 && !video.muted){
       boot.phase = 0;
       boot.muted = false;
@@ -2529,6 +2612,13 @@
     updatePlayIcon();
     showControls();
     state.pausedAt = Date.now();
+    // Foreground shadow (v66) follows the video: a pause while
+    // the page is visible (deliberate, call, switch teardown)
+    // stands the muted shadow down too. A pause delivered while
+    // hidden is the system's backgrounding pause or the
+    // handoff's own video pause — the shadow is the thing that
+    // must KEEP playing then, so it is left alone.
+    if (!bgMode && !document.hidden){ try { bgShadowPause(); } catch(e){} }
     // If the system itself paused the video while the audio
     // session is interrupted (a call taking over), record it as a
     // call pause even if the statechange handler has not run yet,
@@ -2631,6 +2721,62 @@
   // outlives the transition without PiP playing. A genuine call
   // in the foreground (page visible, no PiP, no recent fullscreen
   // exit) still pauses immediately, exactly as above.
+  //
+  // Follow-up (inline swipe-up never reached PiP): the guard above
+  // covered only the AUDIO entry points. The exit-signal entry
+  // points still treated backgrounding as a call, and two of them
+  // acted synchronously BEFORE tryAutoPip's listeners for the
+  // same events (registration order): 'freeze' recorded a call
+  // pause unconditionally, and 'pagehide' recorded one on a PiP
+  // check taken before any attempt had been made. Either one
+  // paused the element, exited a PiP that was still forming, and
+  // latched callPaused — which tryAutoPip refuses to run under,
+  // and with the element paused its own playing check refused
+  // too — so from the INLINE player PiP could never engage at
+  // all. (Fullscreen swipes were unaffected: iOS moves
+  // fullscreen video to PiP natively, with no page request
+  // involved.) The hidden/blur path raced as well: its 350ms
+  // grace could expire before the asynchronous webkit
+  // presentation change completed, and the pause it then recorded
+  // killed the in-flight request. Now every exit signal gives
+  // the PiP attempt the first move (onPageHiddenForCall calls
+  // tryAutoPip before anything else; freeze and pagehide do the
+  // same), the grace window stretches while an attempt is in
+  // flight (pipAttemptInFlight, with the PiP section below), and
+  // a PiP that engages clears any call pause an exit signal
+  // latched during the handover.
+  //
+  // Follow-up (v63 — backgrounding must never pause, and PiP is
+  // not the goal): the design above still lost background
+  // playback in the Muse app, as the viewer's screen recording
+  // showed — swipe up from a playing inline channel, no PiP
+  // window, and Control Center reporting SJTV paused. Diagnosis:
+  // the host webview refuses the inline PiP request, so no PiP
+  // ever engages there; with the attempt failed, the exit-signal
+  // machinery still treated the swipe-up as a call —
+  // onPageHiddenForCall's grace timer expired into
+  // beginCallPause('hidden'), pagehide recorded a pause of its
+  // own whenever no attempt was in flight, and the detection
+  // poll read the webview's 'interrupted' context (backgrounding
+  // the host app interrupts it) as a call even while the stream
+  // played on. Every one of those pauses was the page pausing
+  // itself. The viewer has since clarified he does not need PiP
+  // at all: a swipe up should simply leave the stream playing in
+  // the background — background audio, controllable from Control
+  // Center — which is how SJTV behaved in October 2026, before
+  // the call-pause machinery existed. So exit signals now do
+  // NOTHING to playback: no PiP attempt (never the requirement,
+  // and a refused request in the host webview buys nothing), no
+  // pause, no latched call pause. They only remember that
+  // playback was live when the page went away, so if the SYSTEM
+  // stopped the element while the page was hidden, returning
+  // picks it back up. Calls are detected only by the
+  // audio-interruption path, and while the page is hidden that
+  // path records a pause only when the system has actually
+  // stopped the element — an 'interrupted' context with the
+  // video still playing is backgrounding, not a call. The
+  // fullscreen -> swipe-up PiP handover is iOS's own and is
+  // untouched, as is a deliberate pause.
   var audioCtx = null;
   var callPauseHiddenTimer = null;
   var callResumeTimer = null;
@@ -2708,6 +2854,7 @@
     clearTimeout(state.skipTimer);
     try { if (pipIsActive()) exitPip(); } catch(e){}
     try { video.pause(); } catch(e){}
+    try { bgHoldAudio(); } catch(e){}
     spinner.classList.remove('on');
     showStageMsg('Paused for a call — playback will resume when the call ends', false);
     if ('mediaSession' in navigator){
@@ -2792,6 +2939,24 @@
   }
   function noteAudioInterruption(){
     if (state.callPaused || state.userPaused || !state.now) return;
+    // While handed off to background audio (the v64 handoff
+    // below), an interrupted context is never latched here: the
+    // backgrounded host app interrupts the webview's context, a
+    // live voice call with the host app may hold it interrupted
+    // for the handoff's whole life, and a real call is handled
+    // by the audio element's own pause path (see bgOnAudioPause).
+    // The old check required the audio to be playing at this
+    // exact moment, so any buffering gap after bgEnter paused
+    // the video let this latch a call pause mid-handoff.
+    if (bgModeActive()) return;
+    // While the page is hidden, an 'interrupted' context alone is
+    // not a call: backgrounding the host app interrupts the
+    // webview's context while the stream plays on — the
+    // background audio this page wants (see the v63 note above).
+    // A real call stops the element itself, so from the
+    // background only that records a pause; the deferred re-check
+    // below applies the same test.
+    if (document.hidden && !video.paused && !video.ended) return;
     if (!pipHandoverInProgress()){ beginCallPause('audio-interruption'); return; }
     // Arm the deferred re-check ONCE, never re-arm it: the 700ms
     // poll re-enters here on every tick while the context stays
@@ -2805,6 +2970,8 @@
       audioPipGuardTimer = null;
       if (state.callPaused || state.userPaused || !state.now) return;
       if (!audioCtx || audioCtx.state !== 'interrupted') return;
+      if (bgModeActive()) return;
+      if (document.hidden && !video.paused && !video.ended) return;
       try { if (pipIsActive() && !video.paused && !video.ended) return; } catch(e){}
       beginCallPause('audio-interruption');
     }, 1500);
@@ -2842,47 +3009,100 @@
     }
     endCallPause('audio-poll');
   }, 1000);
+  // Backgrounding is not a call and not a PiP request (see the
+  // v63 note above): the exit signals never pause playback and
+  // never record a call pause. All this records is whether
+  // playback was live when the page went away, so onPageBackForCall
+  // can pick the stream back up if the SYSTEM stopped the element
+  // while the page was hidden. A call that arrives while the page
+  // is hidden is caught by the audio-interruption path, which
+  // records its pause there — nothing here needs to, and the
+  // call detection there is unchanged.
+  var hiddenWhilePlaying = false;
+  var hiddenWhilePlayingAt = 0;
   function onPageHiddenForCall(reason){
+    if (reason !== 'hidden') return;
     if (!state.now || video.ended || state.userPaused || state.callPaused) return;
-    // Already paused by the system while hiding (a call taking
-    // over does this): record it now, no grace window needed.
-    if (video.paused){
-      if (state.playedThisSwitch && state.playingSince) beginCallPause(reason);
-      return;
+    if (!video.paused){
+      hiddenWhilePlaying = true;
+      hiddenWhilePlayingAt = Date.now();
     }
-    try { if (pipIsActive()) return; } catch(e){}
-    clearTimeout(callPauseHiddenTimer);
-    callPauseHiddenTimer = setTimeout(function(){
-      // Picture-in-picture is deliberate background playback: if it
-      // engaged during the grace window, leave it alone here — the
-      // audio-interruption path above still pauses it the moment
-      // an actual call takes the audio session.
-      try { if (pipIsActive()) return; } catch(e){}
-      if (reason === 'blur'){
-        if (!document.hidden && document.hasFocus && document.hasFocus()) return;
-      } else if (!document.hidden) return;
-      beginCallPause(reason);
-    }, 350);
   }
   function onPageBackForCall(reason){
     clearTimeout(callPauseHiddenTimer);
-    if (!state.callPaused) return;
-    clearTimeout(callResumeTimer);
-    callResumeTimer = setTimeout(function(){ endCallPause(reason); }, 250);
+    if (state.callPaused){
+      clearTimeout(callResumeTimer);
+      callResumeTimer = setTimeout(function(){ endCallPause(reason); }, 250);
+      return;
+    }
+    // No call pause outstanding: if playback was live when the
+    // page went away but the system stopped the element while it
+    // was hidden (the OS reclaiming a backgrounded webview, or a
+    // call the audio path never saw), pick the stream back up
+    // instead of leaving it silently paused. A deliberate pause —
+    // on the page or from Control Center — sets userPaused and
+    // is never overridden here.
+    if (document.hidden || !hiddenWhilePlaying) return;
+    hiddenWhilePlaying = false;
+    if (state.userPaused || !state.now || video.ended) return;
+    if (audioCtx && audioCtx.state === 'interrupted') return;
+    if (!video.paused) return;
+    var awayFor = hiddenWhilePlayingAt ? (Date.now() - hiddenWhilePlayingAt) : 0;
+    var ch = state.now;
+    setTimeout(function(){
+      if (state.callPaused || state.userPaused || !state.now || state.now !== ch) return;
+      if (document.hidden) return;
+      if (audioCtx && audioCtx.state === 'interrupted') return;
+      if (!video.paused || video.ended) return;
+      // A long absence expires the live position, exactly like a
+      // long call: reload the channel rather than play a stale
+      // position that will stall.
+      if (awayFor > LONG_PAUSE_MS){
+        remoteKeepMuted = true;
+        if (reloadCurrentChannel()) return;
+      }
+      try { seekToLiveEdge(); } catch(e){}
+      attemptPlay(playSeq, 'background-return');
+    }, 350);
   }
   document.addEventListener('visibilitychange', function(){
     if (document.hidden){ lastHiddenForPipAt = Date.now(); onPageHiddenForCall('hidden'); }
-    else onPageBackForCall('visible');
+    else { onPageBackForCall('visible'); onFreezeReturn(); }
   });
   window.addEventListener('blur', function(){ onPageHiddenForCall('blur'); });
   window.addEventListener('focus', function(){ onPageBackForCall('focus'); });
-  window.addEventListener('pageshow', function(){ onPageBackForCall('pageshow'); });
-  document.addEventListener('resume', function(){ onPageBackForCall('resume'); });
-  document.addEventListener('freeze', function(){ beginCallPause('freeze'); });
-  window.addEventListener('pagehide', function(){
-    try { if (pipIsActive()) return; } catch(e){}
-    beginCallPause('pagehide');
+  window.addEventListener('pageshow', function(){ onPageBackForCall('pageshow'); onFreezeReturn(); });
+  document.addEventListener('resume', function(){ onPageBackForCall('resume'); onFreezeReturn(); });
+  // Freeze and pagehide are exit signals too, and follow the
+  // same rule as hidden/blur (see the v63 note above): never a
+  // pause, never a call pause, no PiP attempt. A freeze only
+  // remembers that playback was live when the page went away; if
+  // the page comes back with the element stopped and no call
+  // pause recorded by the audio path, onFreezeReturn restarts
+  // playback. Pagehide has no handler here at all any more — a
+  // page being unloaded cannot keep playing anyway, and in the
+  // host webview the signal also fires for a plain swipe up,
+  // where it must not touch playback. (The pagehide listener
+  // that saves state lives with the state code and is separate.)
+  var frozeWhilePlaying = false;
+  document.addEventListener('freeze', function(){
+    if (!state.now || video.ended || state.userPaused || state.callPaused) return;
+    if (!video.paused || (state.playedThisSwitch && state.playingSince)) frozeWhilePlaying = true;
   });
+  function onFreezeReturn(){
+    if (!frozeWhilePlaying) return;
+    frozeWhilePlaying = false;
+    if (state.callPaused || state.userPaused || !state.now || document.hidden) return;
+    if (audioCtx && audioCtx.state === 'interrupted') return;
+    if (!video.paused) return;
+    setTimeout(function(){
+      if (state.callPaused || state.userPaused || !state.now || document.hidden) return;
+      if (audioCtx && audioCtx.state === 'interrupted') return;
+      if (!video.paused || video.ended) return;
+      try { seekToLiveEdge(); } catch(e){}
+      attemptPlay(playSeq, 'freeze-return');
+    }, 350);
+  }
   // Tapping a call link is an outgoing call started from the page
   // itself: pause before the Phone app even opens.
   document.addEventListener('click', function(e){
@@ -2903,8 +3123,455 @@
     document.addEventListener(evtName, function(){ armAudioInterruptions(); }, { capture: true, passive: true });
   });
 
+  // Background audio handoff (v64 — why v63 was not enough in the
+  // Muse app): v63 stopped the PAGE from pausing on backgrounding,
+  // but the viewer's confirmed swipe-up test inside the Muse app
+  // still ended with Control Center showing SJTV paused. The
+  // remaining pauser is the system: in a hidden page (a
+  // backgrounded webview included) WebKit pauses a <video>
+  // element itself — a stream with a picture track is not
+  // eligible to keep playing while hidden, PiP aside, and no page
+  // code can talk it out of that. An <audio> element is treated
+  // differently: it IS background audio, so iOS keeps it playing
+  // while the app is backgrounded and leaves it on Control
+  // Center. So when the page goes away with a channel playing,
+  // the stream is handed off: the same HLS URL starts in a hidden
+  // audio element (native HLS plays its audio track), and the
+  // video is paused by the page — a handoff, never a call pause
+  // and never a deliberate pause. While handed off, the Media
+  // Session handlers steer the audio element: Control Center
+  // pause stays deliberate (userPaused, via pauseDeliberately),
+  // play resumes the audio, next/previous retarget it to the new
+  // channel. A real phone call stops the audio element itself;
+  // that stop, with the audio session interrupted, is recorded
+  // through the same call-pause path as before, and returning to
+  // SJTV resumes the video exactly as it did for a call pause.
+  // An interrupted context while the audio element plays on is
+  // just backgrounding (see the guard in noteAudioInterruption).
+  // Coming back tears the handoff down and resumes the video at
+  // the live edge. Native HLS only: an HLS.js (MSE) stream has no
+  // URL an audio element can play, and desktop browsers do not
+  // pause background tabs this way. Fullscreen swipe-up is
+  // untouched — iOS moves that video to PiP itself.
+  //
+  // Follow-up (v65 — swipe-up in the Muse artifact still lost
+  // both video and audio, tested while on a live voice call with
+  // the host app; first play also showed the full-volume icon
+  // while muted): four faults in the v64 handoff, all fixed
+  // below. (1) bgSyncMute copied video.muted, and the video is
+  // boot-muted on first play, so background audio started
+  // silent. It now follows audible intent (mute preference only).
+  // (2) The gesture priming never actually played the audio
+  // element, so the visibilitychange play() was a cold,
+  // unauthorised start iOS rejects; priming now play-unlocks it
+  // muted during taps, the video is paused only once the audio
+  // confirms 'playing', and a rejected start retries the audio
+  // instead of attempting video in a hidden page. (3) bgEnter
+  // refused any HLS.js-played channel (state.hls) and any video
+  // WebKit had already paused; the raw .m3u8 is natively playable
+  // by <audio> on iOS regardless, and a system-paused element
+  // with playedThisSwitch set is a handoff candidate, not a
+  // deliberate pause. freeze/pagehide also trigger the handoff
+  // now, not visibilitychange alone. (4) The host app's live
+  // voice call held the audio session 'interrupted' before,
+  // during and after the swipe; bgOnAudioPause latched that as a
+  // phone-call pause (beginCallPause) that could never end
+  // during the call, bgHoldAudio stopped the audio, and Control
+  // Center stayed paused. While handed off, an interrupted
+  // session now only schedules audio retries — a real call
+  // keeps the audio stopped through the system session itself —
+  // and returning to the foreground with the session still
+  // interrupted is what latches the call pause, so the normal
+  // call-end resume takes over from there. The mute icon fix
+  // lives with syncMuteUI (it now reflects video.muted as well
+  // as the preference, and volumechange/'playing' re-sync it).
+  //
+  // Follow-up (v66 — STILL no background audio in the Muse app
+  // after v65): the handoff itself was architecturally too
+  // late. Every start the old code made was a play() issued
+  // AFTER the page was already hidden (inside visibilitychange
+  // / freeze / pagehide). In a backgrounding WKWebView the
+  // WebContent process is being suspended at exactly that
+  // moment: a cold start — fetch the manifest, fetch the first
+  // segments, then begin rendering — routinely never gets
+  // going, and the retry timers that were supposed to rescue
+  // it are frozen in the background too, so nothing ever ran
+  // again; Control Center simply showed SJTV paused. The v65
+  // gesture priming did not change this, because it paused the
+  // element again — at swipe-up the element was still stopped,
+  // so the handoff was still a cold start from a hidden page.
+  // What iOS DOES keep playing is an audio element that is
+  // ALREADY playing when the app backgrounds. So the element
+  // now runs as a SHADOW: from the moment a channel plays in
+  // the foreground, the same stream plays in the audio element
+  // too, muted, in lockstep with the video (retargeted on
+  // every switch, paused when the video pauses in the
+  // foreground, restarted on every video 'playing').
+  // Backgrounding then needs no play() call, no network start
+  // and no JavaScript at all: bgEnter's fast path just unmutes
+  // the already-rolling element (bgSyncMute) and pauses the
+  // video. The old cold start remains only as a fallback for
+  // when the shadow is not rolling. Two supporting fixes: the
+  // element is now attached to the document (a detached media
+  // element is a second-class citizen for iOS background
+  // playback and Now Playing), and bgOnAudioPause no longer
+  // latches a system stop during the backgrounding transition
+  // as a deliberate pause on first sight — it retries first
+  // and only accepts the stop after the retries are exhausted,
+  // so a transient system pause at swipe-up can no longer kill
+  // the handoff permanently. The cost of the shadow is a
+  // second fetch of the same stream while the page is in the
+  // foreground; WebKit picks an audio rendition where the
+  // playlist offers one. Foreground behaviour is otherwise
+  // unchanged: the shadow is always muted while the page is
+  // visible, so there is never double sound.
+  var bgAudioEl = null;
+  var bgMode = false;
+  var bgRetryCount = 0;
+  var bgRetryTimer = null;
+  var bgPrimedSrc = '';
+  var bgPrimePending = false;
+  var bgInterruptedAtEnter = false;
+  var bgShadowOn = false;
+  function bgEnsureEl(){
+    if (bgAudioEl) return bgAudioEl;
+    try {
+      bgAudioEl = document.createElement('audio');
+      bgAudioEl.preload = 'auto';
+      bgAudioEl.setAttribute('playsinline', '');
+      bgAudioEl.setAttribute('aria-hidden', 'true');
+      bgAudioEl.style.cssText = 'position:absolute;width:0;height:0;opacity:0;pointer-events:none;';
+      // Attach it to the document: a media element that only
+      // exists in JavaScript is not reliably eligible for iOS
+      // background playback or Now Playing registration — the
+      // v64/v65 element was never appended anywhere.
+      var host = document.body || document.documentElement;
+      if (host) host.appendChild(bgAudioEl);
+      bgAudioEl.addEventListener('playing', function(){
+        bgRetryCount = 0;
+        bgPrimedSrc = bgAudioEl.getAttribute('src') || bgPrimedSrc;
+        if (!bgMode) bgShadowOn = true;
+        // The handoff is confirmed only now: pause the video
+        // (WebKit usually already has) and hold the session.
+        // bgEnter deliberately does NOT pause the video up front
+        // any more — v64 paused it before the audio play() was
+        // known to have succeeded, so a rejected start left BOTH
+        // elements stopped and Control Center paused.
+        if (bgMode && document.hidden){ try { video.pause(); } catch(e){} }
+        try { holdMediaSession(); } catch(e){}
+      });
+      bgAudioEl.addEventListener('pause', bgOnAudioPause);
+      bgAudioEl.addEventListener('error', bgOnAudioError);
+    } catch(e){ bgAudioEl = null; }
+    return bgAudioEl;
+  }
+  function bgAudioIsPlaying(){
+    return !!(bgMode && bgAudioEl && !bgAudioEl.paused && !bgAudioEl.ended);
+  }
+  function bgModeActive(){ return !!bgMode; }
+  function bgHoldAudio(){
+    if (bgAudioEl){ try { bgAudioEl.pause(); } catch(e){} }
+  }
+  function bgSyncMute(){
+    if (!bgAudioEl) return;
+    try {
+      // Audible intent, not the video's raw muted flag: the video
+      // is boot-muted on every first play (muted autoplay) even
+      // when the viewer never chose mute, so copying video.muted
+      // handed a SILENT stream to the background — the audio
+      // "played" but nothing could be heard. Only the deliberate
+      // mute preference silences background audio.
+      if (state.mutePref){ bgAudioEl.muted = true; }
+      else { bgAudioEl.muted = false; bgAudioEl.volume = 0.9; }
+    } catch(e){}
+  }
+  // --- Foreground shadow (v66) ---------------------------------
+  // Keep the audio element rolling, muted, alongside the video
+  // while the page is in the foreground, so that backgrounding
+  // is an unmute of a playing element rather than a cold start
+  // from a hidden page (see the v66 note above).
+  function bgShadowStart(){
+    if (bgMode || !state.now || state.userPaused || video.ended) return;
+    if (!canPlayNativeHls()) return;
+    var el = bgEnsureEl();
+    if (!el) return;
+    try {
+      var url = state.now.url;
+      if (!url) return;
+      if (el.getAttribute('src') !== url){ el.src = url; bgPrimedSrc = ''; }
+      el.muted = true;
+      if (el.paused){
+        var p = el.play();
+        if (p && typeof p.catch === 'function') p.catch(function(){});
+      } else {
+        bgShadowOn = true;
+      }
+    } catch(e){}
+  }
+  function bgShadowRetarget(){
+    // A channel switch in the foreground: point the shadow at
+    // the new stream immediately and keep it rolling if it was
+    // rolling, so a swipe-up mid-switch still finds it playing.
+    if (!bgAudioEl || bgMode || !state.now) return;
+    try {
+      var url = state.now.url;
+      if (!url) return;
+      if (bgAudioEl.getAttribute('src') !== url){ bgAudioEl.src = url; bgPrimedSrc = ''; }
+      bgAudioEl.muted = true;
+      if (bgShadowOn && bgAudioEl.paused && !state.userPaused && !video.ended){
+        var p = bgAudioEl.play();
+        if (p && typeof p.catch === 'function') p.catch(function(){});
+      }
+    } catch(e){}
+  }
+  function bgShadowPause(){
+    bgShadowOn = false;
+    if (bgAudioEl && !bgMode){ try { bgAudioEl.pause(); } catch(e){} }
+  }
+  function bgScheduleRetry(){
+    if (bgRetryCount >= 4){
+      // Retries exhausted with the element still stopped while
+      // handed off and hidden: accept the stop as deliberate so
+      // Control Center shows the honest state. A call that owns
+      // the stop (session still interrupted) is exempt — bgExit
+      // latches that through the call path on return, exactly as
+      // v65 arranged.
+      if (bgMode && document.hidden && !state.userPaused && !state.callPaused &&
+          !(audioCtx && audioCtx.state === 'interrupted') &&
+          bgAudioEl && bgAudioEl.paused && !bgAudioEl.ended){
+        state.userPaused = true;
+        try { holdMediaSession(); } catch(e){}
+      }
+      return;
+    }
+    bgRetryCount++;
+    clearTimeout(bgRetryTimer);
+    bgRetryTimer = setTimeout(function(){
+      if (!bgMode || !document.hidden || state.userPaused || state.callPaused || !state.now) return;
+      if (bgAudioEl && !bgAudioEl.paused) return;
+      bgStartStream(state.now.url);
+    }, 1200);
+  }
+  function bgStartStream(url){
+    var el = bgEnsureEl();
+    if (!el || !url) return false;
+    try {
+      bgSyncMute();
+      if (el.getAttribute('src') !== url) el.src = url;
+      var p = el.play();
+      if (p && typeof p.catch === 'function'){
+        p.catch(function(err){
+          playLog('background audio start rejected: ' + (err && err.name ? err.name : 'error'));
+          // Do NOT try to restart the video here: a hidden page
+          // cannot play video, and v64's attempt only churned the
+          // session while both elements sat stopped. Retry the
+          // audio element itself while the page stays hidden.
+          if (bgMode && document.hidden && !state.userPaused && !state.callPaused) bgScheduleRetry();
+        });
+      }
+      return true;
+    } catch(e){ return false; }
+  }
+  function bgEnter(){
+    if (bgMode) return;
+    if (!state.now || video.ended || state.userPaused || state.callPaused) return;
+    // Was it playing? WebKit may already have paused the video by
+    // the time visibilitychange runs, so a paused element is not
+    // proof of a deliberate pause — userPaused/callPaused above
+    // are the deliberate/call flags, and playedThisSwitch says
+    // this channel did play. Only a never-played / tap-to-play
+    // state has nothing to hand off.
+    if (video.paused && !state.playedThisSwitch) return;
+    if (video.paused && tapPlayVisible()) return;
+    // The gate is native HLS capability, NOT state.hls: even when
+    // the video used HLS.js (MSE), the channel's raw .m3u8 URL is
+    // directly playable by an <audio> element on iOS, so the old
+    // state.hls check silently refused the handoff for any
+    // HLS.js-played channel.
+    if (!canPlayNativeHls()) return;
+    try { if (pipIsActive()) return; } catch(e){}
+    // A fullscreen exit in the last few seconds is the
+    // fullscreen -> PiP handover: iOS is moving the video to PiP
+    // itself, and pausing it here for the handoff would break
+    // that. Background audio is for the inline player.
+    if (lastFsExitAt > 0 && (Date.now() - lastFsExitAt) < 3000) return;
+    var url = state.now.url;
+    if (!url) return;
+    bgMode = true;
+    bgRetryCount = 0;
+    // Remember whether the audio session was ALREADY interrupted
+    // as the page went away (e.g. the viewer is on a live voice
+    // call with the host app): a bg pause under a pre-existing
+    // interruption is that session, not a new phone call, and
+    // must not latch a call pause (see bgOnAudioPause).
+    bgInterruptedAtEnter = !!(audioCtx && audioCtx.state === 'interrupted');
+    // Fast path (v66): the foreground shadow is already rolling
+    // with this channel. The entire handoff is unmuting it and
+    // pausing the video — no play() call, no network start,
+    // nothing for a suspending process to strangle.
+    var shadowEl = bgEnsureEl();
+    if (shadowEl && shadowEl.getAttribute('src') === url && !shadowEl.paused && !shadowEl.ended){
+      bgSyncMute();
+      try { video.pause(); } catch(e){}
+      try { holdMediaSession(); } catch(e){}
+      playLog('backgrounding — shadow audio already rolling for ' + state.now.name + '; unmuting in place');
+      return;
+    }
+    if (!bgStartStream(url)){ bgMode = false; return; }
+    playLog('backgrounding — handing ' + state.now.name + ' to background audio');
+    try { holdMediaSession(); } catch(e){}
+  }
+  function bgExit(){
+    if (!bgMode) return;
+    bgMode = false;
+    bgShadowOn = false;
+    clearTimeout(bgRetryTimer);
+    // Stand the element down to muted-and-paused but keep its
+    // stream loaded (v66): the video 'playing' event on the
+    // resume below restarts it as the foreground shadow with no
+    // reload. v64/v65 stripped the src here, which threw away
+    // the buffered stream on every return.
+    if (bgAudioEl){
+      try { bgAudioEl.pause(); bgAudioEl.muted = true; } catch(e){}
+    }
+    // A deliberate pause stays paused and a recorded call pause is
+    // resumed by the call path (onPageBackForCall) — neither is
+    // overridden here.
+    if (state.userPaused || state.callPaused || !state.now || video.ended) return;
+    // Returned while the audio session is still interrupted: a
+    // call is in progress in the foreground now. Latch it through
+    // the normal call path (the video's system-paused state from
+    // the handoff satisfies its check) so the call-end machinery
+    // resumes playback, instead of playing into the call.
+    if (audioCtx && audioCtx.state === 'interrupted'){ beginCallPause('audio-interruption'); return; }
+    try { seekToLiveEdge(); } catch(e){}
+    attemptPlay(playSeq, 'background-audio-return');
+  }
+  function bgRetarget(ch){
+    if (!bgMode || !ch) return;
+    bgRetryCount = 0;
+    bgStartStream(ch.url);
+  }
+  function bgCancelForPip(){
+    // PiP engaged over a handoff that had already started (the
+    // fullscreen handover race in bgEnter): PiP owns playback
+    // now, so the audio element stands down WITHOUT resuming the
+    // video the way bgExit does — the video never stopped.
+    if (!bgMode) return;
+    bgMode = false;
+    bgShadowOn = false;
+    clearTimeout(bgRetryTimer);
+    if (bgAudioEl){
+      try { bgAudioEl.pause(); bgAudioEl.muted = true; } catch(e){}
+    }
+  }
+  function bgResumeAudio(){
+    if (!bgMode || !state.now) return false;
+    var el = bgEnsureEl();
+    if (!el) return false;
+    try {
+      if (!el.getAttribute('src')) el.src = state.now.url;
+      bgSyncMute();
+      var p = el.play();
+      if (p && typeof p.catch === 'function') p.catch(function(){});
+      return true;
+    } catch(e){ return false; }
+  }
+  function bgOnAudioPause(){
+    // The audio element stopped while handed off and hidden. Our
+    // own pauses (deliberate, call, teardown) are accounted for by
+    // the flags checked first; what is left is the system
+    // stopping background audio. With the audio session
+    // interrupted that is a phone call — handled by the retry
+    // branch below. Without an interruption it is a system stop
+    // around the backgrounding transition or another app taking
+    // the audio — also retried first (v66, see the tail of this
+    // function); only a stop that survives every retry is
+    // accepted as deliberate, in bgScheduleRetry.
+    if (!bgMode || !document.hidden) return;
+    if (state.userPaused || state.callPaused) return;
+    if (audioCtx && audioCtx.state === 'interrupted'){
+      // An interrupted session while handed off is NOT latched as
+      // a call pause any more. Two different things look identical
+      // here: a real phone call stopping background audio, and a
+      // session that was already interrupted when the page went
+      // away (the viewer talking to the host app on a live voice
+      // call — that was the reported test condition, and v64
+      // latched it as a call pause that could never end, killing
+      // the handoff for the whole call). Latching is
+      // indistinguishable and unrecoverable in the first case and
+      // wrong in the second, so instead: try to restart the audio
+      // a few times. A real call's session refuses/keeps it
+      // stopped for the call's duration (nothing plays through
+      // the call), a merely reconfigured session lets it resume,
+      // and either way bgMode survives — Control Center Play
+      // (bgResumeAudio) and the return path (bgExit, which DOES
+      // latch a call pause if the session is still interrupted
+      // in the foreground) stay in charge.
+      bgScheduleRetry();
+      return;
+    }
+    // No interruption and no Media Session pause behind this
+    // stop (a Control Center pause arrives as the session's
+    // 'pause' action, which sets userPaused via pauseDeliberately
+    // BEFORE this element event is delivered, and is filtered by
+    // the flag check above). What remains is the system stopping
+    // the element around the backgrounding transition itself, or
+    // another app taking the audio. v65 latched the first kind as
+    // a deliberate pause instantly, which permanently killed any
+    // handoff the system had merely hiccuped. Retry it like the
+    // interrupted case; bgScheduleRetry accepts the stop as
+    // deliberate only after the retries are exhausted with the
+    // element still stopped.
+    bgScheduleRetry();
+  }
+  function bgOnAudioError(){
+    if (!bgMode || !document.hidden) return;
+    if (state.userPaused || state.callPaused) return;
+    bgScheduleRetry();
+  }
+  document.addEventListener('visibilitychange', function(){
+    if (document.hidden) bgEnter();
+    else bgExit();
+  });
+  // Earlier exit signals get the handoff started sooner: in the
+  // host webview a swipe up can surface as freeze/pagehide around
+  // (or instead of) visibilitychange, and the later the audio
+  // start begins, the more likely the backgrounded process is
+  // suspended before the first segment plays. bgEnter is fully
+  // guarded (playing, no deliberate/call pause, native HLS), so
+  // extra triggers are harmless duplicates.
+  document.addEventListener('freeze', function(){ bgEnter(); });
+  window.addEventListener('pagehide', function(){ bgEnter(); });
+  // Keep the shadow rolling from real gestures (v66, replacing
+  // the v65 prime-and-pause). v64 only pointed the element at
+  // the stream during a tap and never played it; v65 played it
+  // muted during taps but paused it again once it started, so
+  // at swipe-up the element was stopped either way and the
+  // handoff was a cold play() from a hidden, suspending page —
+  // the start that kept failing in the Muse app. Now a tap
+  // that finds a channel playing simply starts (or keeps) the
+  // shadow rolling muted; it is never paused again by priming.
+  // The video 'playing' handler also starts it, so launches
+  // without a tap on the player (?channel= autoplay) acquire a
+  // shadow as soon as the stream is up; a muted programmatic
+  // start is permitted, and where it is not, the first tap
+  // starts it instead.
+  ['pointerdown', 'touchend'].forEach(function(evtName){
+    document.addEventListener(evtName, function(){
+      if (bgMode) return;
+      if (!state.now || video.paused || video.ended || state.userPaused) return;
+      bgShadowStart();
+    }, { capture: true, passive: true });
+  });
+
   function onStreamDead(reason){
     if (state.callPaused) return;
+    // While handed off to background audio the video is paused by
+    // design and cannot start in a hidden page — that is not a
+    // dead stream. Death is judged when the video is back in
+    // charge (the return path's watchdogs still apply).
+    if (bgModeActive()) return;
     if (fallbackToNative()) return;
     var ch = state.now || state.channels[state.index];
     if (!ch) return;
@@ -3147,7 +3814,7 @@
       // reports the honest state.
       navigator.mediaSession.playbackState = (state.switching && !state.userPaused)
         ? 'playing'
-        : ((video.paused || video.ended) ? 'paused' : 'playing');
+        : (((video.paused || video.ended) && !bgAudioIsPlaying()) ? 'paused' : 'playing');
     } catch(e){}
     registerMediaHandlers();
   }
@@ -3155,7 +3822,7 @@
   function holdMediaSession(){
     if (!state.now || !('mediaSession' in navigator)) return;
     try {
-      if (video.paused || video.ended){
+      if ((video.paused || video.ended) && !bgAudioIsPlaying()){
 
         setMediaSession(state.now);
       } else {
@@ -3168,6 +3835,7 @@
   function pauseDeliberately(){
     clearCallPauseState();
     state.userPaused = true; state.switching = false; playSeq++; clearPlayTimers(); hideTapPlay(); video.pause();
+    try { bgHoldAudio(); } catch(e){}
     holdMediaSession();
   }
 
@@ -3327,16 +3995,25 @@
   function syncMuteUI(){
     var bb = $('btnBarMute');
     if (bb){
-      bb.classList.toggle('on', !!state.mutePref);
-      bb.setAttribute('aria-pressed', state.mutePref ? 'true' : 'false');
-      bb.setAttribute('aria-label', state.mutePref ? 'Unmute' : 'Mute');
-      bb.title = state.mutePref ? 'Muted — tap for sound' : 'Mute — keep every channel muted';
+      // The icon must reflect the sound the viewer actually hears,
+      // not only the stored preference: on first play the video is
+      // muted by the muted-autoplay boot (video.muted) even when
+      // mutePref is off, and it can be unmuted by the sound pill or
+      // first interaction without touching the preference. Showing
+      // only mutePref therefore displayed the full-volume icon over
+      // silent first playback.
+      var muted = !!state.mutePref || !!video.muted;
+      bb.classList.toggle('on', muted);
+      bb.setAttribute('aria-pressed', muted ? 'true' : 'false');
+      bb.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
+      bb.title = muted ? 'Muted — tap for sound' : 'Mute — keep every channel muted';
     }
   }
   function setMutePref(on){
     state.mutePref = !!on;
     video.muted = state.mutePref;
     if (!state.mutePref) video.volume = 0.9;
+    try { bgSyncMute(); } catch(e){}
     hideSoundPill();
     syncMuteUI();
     saveState();
@@ -3520,10 +4197,9 @@
   // use), Mute through setMutePref — the shared mute preference —
   // and Fullscreen through toggleFullscreen. There is no PiP button
   // in the bar: picture-in-picture stays available the native way
-  // (fullscreen, then swipe up), and the auto-PiP / call-pause gate
-  // machinery below is untouched.
+  // (fullscreen, then swipe up).
   $('btnBarPlay').addEventListener('click', function(){ if (!fsExitGuardActive()) togglePlay(); });
-  $('btnBarMute').addEventListener('click', function(){ setMutePref(!state.mutePref); });
+  $('btnBarMute').addEventListener('click', function(){ setMutePref(!(state.mutePref || video.muted)); });
   $('btnBarFs').addEventListener('click', toggleFullscreen);
   document.addEventListener('fullscreenchange', function(){
     syncFsUI();
@@ -3657,7 +4333,18 @@
   video.addEventListener('playing', armPipReady);
 
   var autoPipLatched = false;
+  var lastAutoPipAttemptAt = 0;
   function resetAutoPipLatch(){ autoPipLatched = false; }
+  // True while an auto-PiP request is still settling: the webkit
+  // presentation change is asynchronous, so for a couple of
+  // seconds after the request the call-pause gate treats
+  // backgrounding as a handover in progress, not a call.
+  function pipAttemptInFlight(){
+    return lastAutoPipAttemptAt > 0 && (Date.now() - lastAutoPipAttemptAt) < 2000;
+  }
+  // Kept with the PiP controls, but since v63 no exit signal
+  // calls it: backgrounding leaves playback running (background
+  // audio) instead of attempting PiP.
   function tryAutoPip(){
     try {
       if (state.callPaused) return;
@@ -3665,21 +4352,51 @@
       if (!state.now || video.paused || video.ended) return;
       if (pipIsActive()) return;
       autoPipLatched = true;
+      lastAutoPipAttemptAt = Date.now();
 
       armPipReady();
       enterPip(true);
+      // If the request did not take — iOS can drop one issued
+      // while the page was already too far into backgrounding —
+      // unlatch, so a later exit signal (pagehide usually follows
+      // visibilitychange) gets a second try instead of none.
+      setTimeout(function(){
+        try { if (!pipIsActive() && document.hidden) autoPipLatched = false; } catch(e){}
+      }, 1500);
     } catch(e){   }
   }
-  video.addEventListener('enterpictureinpicture', syncPipUI);
+  // PiP engaging settles the backgrounding question: cancel any
+  // exit-signal call pause still pending, and if one was recorded
+  // during the handover race (its exitPip call landed before the
+  // presentation change completed, so PiP engaged anyway) while
+  // the video plays on in PiP, clear it — a genuine call stops
+  // the element in PiP, so a playing PiP is never a call pause.
+  // Left latched, that state would block attemptPlay and defer
+  // its own resume for as long as the page stays hidden.
+  function onPipEngaged(){
+    syncPipUI();
+    try { if (!pipIsActive()) return; } catch(e){ return; }
+    try { bgCancelForPip(); } catch(e){}
+    clearTimeout(callPauseHiddenTimer);
+    setTimeout(function(){
+      if (!state.callPaused) return;
+      var r = state.callPauseReason;
+      if (r !== 'hidden' && r !== 'blur' && r !== 'freeze' && r !== 'pagehide') return;
+      try { if (pipIsActive() && !video.paused && !video.ended) clearCallPauseState(); } catch(e){}
+    }, 600);
+  }
+  video.addEventListener('enterpictureinpicture', onPipEngaged);
   video.addEventListener('leavepictureinpicture', syncPipUI);
-  video.addEventListener('webkitpresentationmodechanged', syncPipUI);
+  video.addEventListener('webkitpresentationmodechanged', onPipEngaged);
 
-  window.addEventListener('blur', tryAutoPip);
-  window.addEventListener('pagehide', tryAutoPip);
-  window.addEventListener('beforeunload', tryAutoPip);
-  document.addEventListener('freeze', tryAutoPip);
+  // No exit signal attempts PiP any more (see the v63 note with
+  // the call-pause code): a swipe up from the inline player just
+  // backgrounds the stream, which keeps playing as audio. The
+  // latch reset stays so the state is clean if an attempt is
+  // ever reintroduced; fullscreen -> swipe-up PiP is iOS's own
+  // handover and needs no listener here.
   document.addEventListener('visibilitychange', function(){
-    if (document.hidden) tryAutoPip(); else resetAutoPipLatch();
+    if (!document.hidden) resetAutoPipLatch();
   });
 
   window.addEventListener('focus', resetAutoPipLatch);
@@ -3840,6 +4557,7 @@
       video.muted = false;
       video.volume = 0.9;
     }
+    syncMuteUI();
     if (state.index >= 0 && video.paused && !state.userPaused) tryPlay();
   }
   document.addEventListener('pointerdown', function(){
@@ -3849,6 +4567,7 @@
       video.muted = false;
       video.volume = 0.9;
     }
+    syncMuteUI();
   });
   document.addEventListener('click', firstInteraction);
   document.addEventListener('keydown', function(e){
@@ -3895,33 +4614,20 @@
     if (e.target && e.target.closest && e.target.closest('[data-load]')) closeMenu();
   });
 
-  var wakeLock = null;
-  $('wakeBtn').addEventListener('click', function(){
-    var btn = this;
-    if (wakeLock){
-      wakeLock.release().catch(function(){});
-      wakeLock = null;
-      btn.classList.remove('active');
-      toast('Screen can sleep again.');
-      return;
-    }
-    if (!('wakeLock' in navigator)){ toast('Keep-screen-on is not supported in this browser.'); return; }
-    navigator.wakeLock.request('screen').then(function(lock){
-      wakeLock = lock;
-      btn.classList.add('active');
-      toast('Screen will stay on.');
-      lock.addEventListener('release', function(){ wakeLock = null; btn.classList.remove('active'); });
-    }).catch(function(){ toast('Could not keep the screen on.'); });
+  // Dark-mode toggle: tapping flips the effective theme, stores the
+  // choice (overriding the system preference from then on) and
+  // repaints the whole page at once via the CSS variables. While no
+  // choice is stored, a system theme change just re-syncs the icon.
+  $('themeBtn').addEventListener('click', function(){
+    state.themePref = effectiveTheme() === 'dark' ? 'light' : 'dark';
+    applyTheme();
+    saveState();
   });
-  document.addEventListener('visibilitychange', function(){
-    if (document.hidden){
-
-      wakeLock = null;
-
-      tryAutoPip();
-    }
-  });
-
+  if (themeMq){
+    var onSystemThemeChange = function(){ if (!state.themePref) applyTheme(); };
+    if (themeMq.addEventListener) themeMq.addEventListener('change', onSystemThemeChange);
+    else if (themeMq.addListener) themeMq.addListener(onSystemThemeChange);
+  }
   function looksLikeM3U(text){
     return typeof text === 'string' && (text.indexOf('#EXTM3U') >= 0 || text.indexOf('#EXTINF') >= 0);
   }
@@ -4677,6 +5383,7 @@
   if (saved){
     if (Array.isArray(saved.savedLists)) state.savedLists = saved.savedLists;
     if (typeof saved.muted === 'boolean') state.mutePref = saved.muted;
+    if (saved.theme === 'dark' || saved.theme === 'light') state.themePref = saved.theme;
     // Favorites restore: per-list collections plus named global
     // playlists. A store written before per-list scoping holds one
     // global favorites array — it becomes a global playlist named
@@ -4719,6 +5426,11 @@
   // muted on launch either way, and playChannel re-applies the
   // preference on every load).
   syncMuteUI();
+  // The theme toggle shows the restored choice (or the system theme
+  // when none is stored) from the first paint; the head script has
+  // already set data-theme for a stored choice, and this keeps the
+  // button's icon and pressed state in step with it.
+  applyTheme();
 
   var bootListEntry = null;
   if (bootParams.list){
