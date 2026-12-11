@@ -950,10 +950,6 @@
     mutePref: false,
     msKey: '',
     msRepublishDone: false,
-    callPaused: false,
-    callPausedAt: 0,
-    callPausedUrl: '',
-    callPauseReason: '',
     epgUrl: '',
     epgStatus: 'idle',
     epgFor: '',
@@ -2019,10 +2015,9 @@
 
   var boot = { phase: 0, muted: false, launching: false };
 
-  // Sound state (v67): true once the viewer has sound on — past
-  // the boot-muted launch and not muted by preference. Routed to
-  // the element that carries audio by applySound(); see the
-  // primary-audio note with the au* code below.
+  // Sound state: true once the viewer has sound on — past the
+  // boot-muted launch and not muted by preference. The video
+  // element carries the sound; applySound() applies this to it.
   var soundOn = false;
 
   var remoteKeepMuted = false;
@@ -2093,22 +2088,12 @@
 
   var lastPlayAt = 0;
   function attemptPlay(seq, why){
-    // A call pause blocks EVERY automatic play path. This guard is
-    // the choke point the element listeners below made necessary:
-    // 'canplay' / 'loadedmetadata' call attemptPlay with the live
-    // global playSeq, so beginCallPause's playSeq++ did not stop
-    // them — during a call the native-HLS readyState dips and
-    // recovers, 'canplay' fired, and playback restarted mid-call
-    // seconds after the interruption pause. Deliberate viewer taps
-    // are unaffected: togglePlay / tryPlay / the tap overlays clear
-    // the call-pause state before they reach this function.
-    if (seq !== playSeq || state.userPaused || state.callPaused || !state.now) return;
+    if (seq !== playSeq || state.userPaused || !state.now) return;
     if (isPlaying()) return;
 
     if (playPending && Date.now() - playPendingAt < 1200) return;
     lastPlayAt = Date.now();
 
-    armAudioInterruptions();
     playPending = true;
     playPendingAt = Date.now();
     var token = ++playAttemptSeq;
@@ -2260,18 +2245,19 @@
     else if (remoteKeepMuted && video.muted && boot.muted){   }
     else endBoot(true);
     remoteKeepMuted = false;
-    // Mute preference: every load through here — channel switches,
-    // playlist loads, boot autoplay — starts muted while it is on,
-    // whatever the boot/remote paths above decided about sound.
-    video.muted = true;
+    // The video element carries the sound (the October model).
+    // Every load through here — channel switches, playlist loads,
+    // boot autoplay — starts muted while the mute preference is
+    // on or the boot-muted launch is still in effect, and keeps
+    // the sound on across a switch once the viewer has it on,
+    // including a switch made from Control Center while SJTV is
+    // in the background.
+    video.muted = !soundIsOn();
+    if (soundIsOn()) video.volume = 0.9;
     syncMuteUI();
     state.index = i;
     state.now = ch;
-    // Primary audio (v67) follows the switch at once: the audio
-    // element is pointed at the new channel immediately.
-    try { auStart(); } catch(e){}
     state.userPaused = false;
-    clearCallPauseState();
     state.switching = true;
     state.msRepublishDone = false;
     // Publish the new channel's Media Session metadata BEFORE the old
@@ -2453,7 +2439,6 @@
   }
 
   function tryPlay(keepMuted){
-    clearCallPauseState();
     if (!(keepMuted && video.muted && boot.muted)) endBoot(true);
 
     playPending = false;
@@ -2488,14 +2473,8 @@
 
   var LONG_PAUSE_MS = 45000;
   function resumeRemote(){
-    clearCallPauseState();
     state.userPaused = false;
     playPending = false;
-    // While the page is hidden, Control Center Play resumes the
-    // audio element — it is the audible session (v67) and the
-    // only element that can play in a hidden page; the video is
-    // picked back up by the return path once SJTV is visible.
-    if (document.hidden && auResumeHidden()) return;
     var ch = state.now;
     if (!ch){ tryPlay(true); return; }
     var stale = !video.currentSrc || !!video.error || video.networkState === 3;
@@ -2551,12 +2530,6 @@
   video.addEventListener('playing', function(){
     spinner.classList.remove('on');
     showStageMsg('', false);
-    // Keep an audio context alive while anything plays — muted
-    // playback included — so iOS has a session whose interruption
-    // a call (incoming or outgoing) can signal to the handler
-    // below. Without a live context there is nothing to interrupt
-    // and a muted stream plays straight through a call.
-    armAudioInterruptions();
     state.playingSince = Date.now();
     state.pausedAt = 0;
     clearTimeout(state.skipTimer);
@@ -2575,10 +2548,6 @@
     updatePlayIcon();
     scheduleControlsHide();
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
-    // Primary audio (v67): the audio element carries this
-    // channel's sound — start it (or confirm it is rolling)
-    // whenever the video plays.
-    try { auStart(); } catch(e){}
 
     if (state.now){
       // One forced republish per switch, now that the new stream is
@@ -2618,23 +2587,6 @@
     updatePlayIcon();
     showControls();
     state.pausedAt = Date.now();
-    // Primary audio (v67) is NOT paused from here: the
-    // deliberate and call pause paths stop the audio element
-    // explicitly (pauseDeliberately / beginCallPause /
-    // togglePlay), and a pause delivered while hidden is the
-    // system's backgrounding pause of the video — the audio
-    // element is the thing that must KEEP playing then, so it
-    // is left alone. No exit signal touches either element.
-    // If the system itself paused the video while the audio
-    // session is interrupted (a call taking over), record it as a
-    // call pause even if the statechange handler has not run yet,
-    // so the end of the call resumes it. Routed through
-    // noteAudioInterruption: iOS can also pause the element for a
-    // moment during the fullscreen -> PiP handover while the
-    // context reads 'interrupted', and that is not a call.
-    if (!state.callPaused && !state.userPaused && audioCtx && audioCtx.state === 'interrupted'){
-      noteAudioInterruption();
-    }
     holdMediaSession();
   });
   video.addEventListener('emptied', function(){
@@ -2643,681 +2595,31 @@
   });
   video.addEventListener('ended', function(){ nextChannel(); });
 
-  // Call interruptions — incoming AND outgoing.
-  // The old handler had three faults that together meant a call
-  // never cleanly paused and resumed SJTV:
-  //   1. It returned early for muted video. SJTV very often plays
-  //      muted (muted autoplay, the mute preference), and a muted
-  //      stream has no audio for iOS to duck — so it simply kept
-  //      playing, picture and all, right through the call. A call
-  //      must pause the picture regardless of sound.
-  //   2. It returned early for the first 5 seconds of playback, so
-  //      a call arriving just after a channel started was ignored.
-  //   3. It set state.userPaused = true — the deliberate-pause flag.
-  //      Every auto-play path in this file refuses to run while
-  //      that flag is set, so the pause could never be undone
-  //      automatically; and nothing listened for the interruption
-  //      ENDING at all, so there was no resume to undo it with.
-  // The fix keeps a call pause in its OWN state (state.callPaused),
-  // never touches userPaused, and listens for the end of the call
-  // on every signal a browser page can actually observe:
-  //   - AudioContext 'interrupted' -> 'running'/'suspended':
-  //     iOS fires this when the phone's audio session is taken by
-  //     a call — incoming or outgoing, cellular or FaceTime — and
-  //     again when the session is handed back at call end. It is
-  //     the only signal that fires while SJTV stays in the
-  //     foreground (incoming-call banner, Siri, answered call).
-  //   - Page hidden / window blur / freeze: placing an outgoing
-  //     call means leaving SJTV for the Phone app (or a tel: /
-  //     FaceTime link), and an incoming call taken full-screen
-  //     hides the page the same way. Pausing there covers the
-  //     outgoing direction even before the call connects and the
-  //     audio session changes.
-  //   - Page visible / focus / pageshow / resume: the counterpart
-  //     — returning to SJTV after the call is the moment to play
-  //     again. A resume is deferred while the page is still hidden
-  //     or the audio session is still interrupted, so SJTV never
-  //     starts playing in the background mid-call.
-  // A deliberate pause by the viewer always wins: if userPaused is
-  // set, no call pause is recorded and nothing auto-resumes.
-  //
-  // Follow-up (incoming-call test still played through the call):
-  // two more faults sat underneath the three above.
-  //   4. attemptPlay had no callPaused check. The permanent
-  //      'canplay' / 'loadedmetadata' element listeners call it
-  //      with the live global playSeq, so the playSeq++ in
-  //      beginCallPause did not invalidate them. On iPhone (native
-  //      HLS) the readyState dips during a call and recovers,
-  //      'canplay' fired, and the stream restarted mid-call —
-  //      the pause happened and was undone within seconds, which
-  //      reads as "never paused". attemptPlay now refuses to run
-  //      while a call pause is recorded; deliberate taps clear
-  //      that state first and still work.
-  //   5. The AudioContext was only ever resumed from inside
-  //      attemptPlay / the 'playing' handler. When playback had
-  //      been started by autoplay or stream events, no user
-  //      gesture was in the call stack, iOS kept the context in
-  //      'suspended', and a suspended context is never
-  //      interrupted — so for an incoming call taken from the
-  //      banner (page visible and focused throughout: no hidden,
-  //      no blur, no freeze) NO signal existed at all. The
-  //      context now renders a silent loop so it truly belongs
-  //      to the audio session, every page gesture re-arms it, and
-  //      a 700ms poll notices an 'interrupted' state even if the
-  //      statechange event itself was missed.
-  //
-  // PiP regression from the fix above (swipe up from fullscreen
-  // stopped entering picture-in-picture): making the context a
-  // live session participant also made it interruptible by the
-  // fullscreen -> PiP handover itself. Swiping up ends fullscreen
-  // and backgrounds the page so the video can move to PiP, and
-  // that transition reconfigures the audio session — the context
-  // flips to 'interrupted' (and iOS may momentarily pause the
-  // element mid-handover) with no call anywhere. Before the
-  // silent loop the context sat suspended and inert, so nothing
-  // ever fired; now the statechange handler, the 700ms poll and
-  // the 'pause'-event check each recorded a call pause on the
-  // spot, beginCallPause exited PiP and paused the video, and
-  // the latched callPaused state then blocked tryAutoPip and
-  // attemptPlay while endCallPause deferred because the page was
-  // hidden — PiP could neither engage nor recover. The audio
-  // entry points now go through noteAudioInterruption below,
-  // which holds off while PiP is active or the handover is still
-  // settling and only records the pause if the interruption
-  // outlives the transition without PiP playing. A genuine call
-  // in the foreground (page visible, no PiP, no recent fullscreen
-  // exit) still pauses immediately, exactly as above.
-  //
-  // Follow-up (inline swipe-up never reached PiP): the guard above
-  // covered only the AUDIO entry points. The exit-signal entry
-  // points still treated backgrounding as a call, and two of them
-  // acted synchronously BEFORE tryAutoPip's listeners for the
-  // same events (registration order): 'freeze' recorded a call
-  // pause unconditionally, and 'pagehide' recorded one on a PiP
-  // check taken before any attempt had been made. Either one
-  // paused the element, exited a PiP that was still forming, and
-  // latched callPaused — which tryAutoPip refuses to run under,
-  // and with the element paused its own playing check refused
-  // too — so from the INLINE player PiP could never engage at
-  // all. (Fullscreen swipes were unaffected: iOS moves
-  // fullscreen video to PiP natively, with no page request
-  // involved.) The hidden/blur path raced as well: its 350ms
-  // grace could expire before the asynchronous webkit
-  // presentation change completed, and the pause it then recorded
-  // killed the in-flight request. Now every exit signal gives
-  // the PiP attempt the first move (onPageHiddenForCall calls
-  // tryAutoPip before anything else; freeze and pagehide do the
-  // same), the grace window stretches while an attempt is in
-  // flight (pipAttemptInFlight, with the PiP section below), and
-  // a PiP that engages clears any call pause an exit signal
-  // latched during the handover.
-  //
-  // Follow-up (v63 — backgrounding must never pause, and PiP is
-  // not the goal): the design above still lost background
-  // playback in the Muse app, as the viewer's screen recording
-  // showed — swipe up from a playing inline channel, no PiP
-  // window, and Control Center reporting SJTV paused. Diagnosis:
-  // the host webview refuses the inline PiP request, so no PiP
-  // ever engages there; with the attempt failed, the exit-signal
-  // machinery still treated the swipe-up as a call —
-  // onPageHiddenForCall's grace timer expired into
-  // beginCallPause('hidden'), pagehide recorded a pause of its
-  // own whenever no attempt was in flight, and the detection
-  // poll read the webview's 'interrupted' context (backgrounding
-  // the host app interrupts it) as a call even while the stream
-  // played on. Every one of those pauses was the page pausing
-  // itself. The viewer has since clarified he does not need PiP
-  // at all: a swipe up should simply leave the stream playing in
-  // the background — background audio, controllable from Control
-  // Center — which is how SJTV behaved in October 2026, before
-  // the call-pause machinery existed. So exit signals now do
-  // NOTHING to playback: no PiP attempt (never the requirement,
-  // and a refused request in the host webview buys nothing), no
-  // pause, no latched call pause. They only remember that
-  // playback was live when the page went away, so if the SYSTEM
-  // stopped the element while the page was hidden, returning
-  // picks it back up. Calls are detected only by the
-  // audio-interruption path, and while the page is hidden that
-  // path records a pause only when the system has actually
-  // stopped the element — an 'interrupted' context with the
-  // video still playing is backgrounding, not a call. The
-  // fullscreen -> swipe-up PiP handover is iOS's own and is
-  // untouched, as is a deliberate pause.
-  var audioCtx = null;
-  var callPauseHiddenTimer = null;
-  var callResumeTimer = null;
-  var audioPipGuardTimer = null;
-  var lastHiddenForPipAt = 0;
-  function armAudioInterruptions(){
-    try {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      if (!audioCtx){
-        audioCtx = new AC();
-        audioCtx.addEventListener('statechange', onAudioInterruption);
-        // Non-standard interruption events where a browser offers
-        // them; statechange above is the portable path.
-        try { audioCtx.addEventListener('interruptionstart', function(){ noteAudioInterruption(); }); } catch(e){}
-        try { audioCtx.addEventListener('interruptionend', function(){ endCallPause('audio-interruption-ended'); }); } catch(e){}
-        // Keep the context actually rendering: a looping silent
-        // buffer through a zero gain. A context that renders
-        // nothing is a weak interruption target — iOS can leave it
-        // out of the audio session entirely, and a context stuck
-        // in 'suspended' is never interrupted at all, so an
-        // incoming call fires no event and SJTV plays straight
-        // through it. A rendering context belongs to the session,
-        // so a call takes it over and the statechange above fires.
-        try {
-          var silenceBuf = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate);
-          var silenceSrc = audioCtx.createBufferSource();
-          silenceSrc.buffer = silenceBuf;
-          silenceSrc.loop = true;
-          var silenceGain = audioCtx.createGain();
-          silenceGain.gain.value = 0;
-          silenceSrc.connect(silenceGain);
-          silenceGain.connect(audioCtx.destination);
-          silenceSrc.start();
-        } catch(e){}
-      }
-      if (audioCtx.state === 'suspended' && !state.callPaused){
-        var r = audioCtx.resume();
-        if (r && typeof r.catch === 'function') r.catch(function(){});
-      }
-    } catch(e){}
-  }
-  function clearCallPauseState(){
-    state.callPaused = false;
-    state.callPausedAt = 0;
-    state.callPausedUrl = '';
-    state.callPauseReason = '';
-    clearTimeout(callResumeTimer);
-    clearTimeout(audioPipGuardTimer);
-  }
-  function beginCallPause(reason){
-    if (!state.now || video.ended) return;
-    if (state.userPaused) return;
-    if (state.callPaused){
-      try { if (!video.paused) video.pause(); } catch(e){}
-      return;
-    }
-    var wasPlaying = !video.paused && !video.ended;
-    // iOS may pause the element itself when a call arrives, before
-    // any handler runs. That system pause (played, not deliberately
-    // paused, a channel loaded) is still a call pause to resume
-    // from — not a reason to do nothing.
-    var systemPaused = video.paused && state.playedThisSwitch && !!state.playingSince;
-    if (!wasPlaying && !systemPaused) return;
-    state.callPaused = true;
-    state.callPausedAt = Date.now();
-    state.callPausedUrl = state.now.url;
-    state.callPauseReason = reason || 'call';
-    playLog('call interruption (' + state.callPauseReason + ') — pausing playback; will resume when the call ends');
-    // Cancel in-flight play/watchdog work so nothing restarts the
-    // stream mid-call, but leave userPaused untouched: this is not
-    // a deliberate pause, and the resume paths must stay unblocked.
-    playSeq++; clearPlayTimers(); hideTapPlay();
-    clearTimeout(state.watchdogTimer);
-    clearTimeout(state.skipTimer);
-    try { if (pipIsActive()) exitPip(); } catch(e){}
-    try { video.pause(); } catch(e){}
-    try { auHold(); } catch(e){}
-    spinner.classList.remove('on');
-    showStageMsg('Paused for a call — playback will resume when the call ends', false);
-    if ('mediaSession' in navigator){
-      try {
-        if (!navigator.mediaSession.metadata && state.now) setMediaSession(state.now);
-        navigator.mediaSession.playbackState = 'paused';
-      } catch(e){}
-    }
-  }
-  function endCallPause(reason){
-    if (!state.callPaused) return;
-    if (state.userPaused){ clearCallPauseState(); return; }
-    if (!state.now || (state.callPausedUrl && state.now.url !== state.callPausedUrl)){ clearCallPauseState(); return; }
-    if (document.hidden) {
-      playLog('call ended (' + reason + ') but SJTV is still hidden — resume deferred until it is visible again');
-      return;
-    }
-    if (audioCtx && audioCtx.state === 'interrupted') return;
-    var pausedFor = state.callPausedAt ? (Date.now() - state.callPausedAt) : 0;
-    var ch = state.now;
-    clearCallPauseState();
-    showStageMsg('', false);
-    playLog('call ended (' + reason + ') after ' + pausedFor + 'ms — resuming ' + ch.name);
-    if (audioCtx && audioCtx.state === 'suspended'){
-      try { var rr = audioCtx.resume(); if (rr && typeof rr.catch === 'function') rr.catch(function(){}); } catch(e){}
-    }
-    // A long call expires the live position, exactly like a long
-    // remote pause: reload the channel rather than play a stale
-    // position that will stall.
-    if (pausedFor > LONG_PAUSE_MS){
-      remoteKeepMuted = true;
-      if (reloadCurrentChannel()) return;
-    }
-    state.userPaused = false;
-    try { seekToLiveEdge(); publishResumeSession(); } catch(e){}
-    attemptPlay(playSeq, 'call-ended');
-    [400, 1200, 2500].forEach(function(ms){
-      setTimeout(function(){
-        if (state.userPaused || state.callPaused) return;
-        if (!state.now || state.now !== ch) return;
-        if (isPlaying() || !video.paused) return;
-        try { seekToLiveEdge(); } catch(e){}
-        attemptPlay(playSeq, 'call-ended-retry');
-      }, ms);
-    });
-    setTimeout(function(){
-      if (state.userPaused || state.callPaused) return;
-      if (!state.now || state.now !== ch) return;
-      if (isPlaying() || !video.paused) return;
-      playLog('call resume did not take — reloading ' + ch.name);
-      remoteKeepMuted = true;
-      reloadCurrentChannel();
-    }, 4200);
-  }
-  // The one gate every audio-interruption signal passes through
-  // (statechange, interruptionstart, the detection poll, and the
-  // video 'pause' check). An 'interrupted' context is a call only
-  // when it is not the fullscreen -> PiP handover talking: that
-  // handover ends fullscreen and hides the page within the same
-  // gesture that engages PiP, and it interrupts the live context
-  // as the audio session is reconfigured. So while PiP is active,
-  // or fullscreen was exited / the page hidden in the last 2.5s,
-  // the pause is deferred 1.5s and re-checked:
-  //   - context no longer 'interrupted' -> the handover passed;
-  //     nothing to pause for.
-  //   - PiP active and the video playing -> playback settled
-  //     into PiP; a call does not leave PiP playing (iOS stops
-  //     the element when a call takes the session), so this is
-  //     the transition, not a call.
-  //   - anything else (context still interrupted and the video
-  //     stopped, or no PiP at all) -> a genuine interruption
-  //     that happened to land near a transition; record it.
-  // With no PiP and no recent transition — the incoming-call
-  // banner case this detection exists for — the pause is
-  // recorded immediately, unchanged.
-  function pipHandoverInProgress(){
-    try { if (pipIsActive()) return true; } catch(e){}
-    var now = Date.now();
-    if (lastFsExitAt > 0 && now - lastFsExitAt < 2500) return true;
-    if (lastHiddenForPipAt > 0 && now - lastHiddenForPipAt < 2500) return true;
-    return false;
-  }
-  function noteAudioInterruption(){
-    if (state.callPaused || state.userPaused || !state.now) return;
-    // While the page is hidden, an 'interrupted' context alone is
-    // not a call: backgrounding the host app interrupts the
-    // webview's context while the stream plays on — the
-    // background audio this page wants (see the v63 note above).
-    // With audio primary (v67) the test is the AUDIO element: a
-    // real call stops the audible element itself, while mere
-    // backgrounding leaves it playing (WebKit pauses only the
-    // video). So from the background, an interruption records a
-    // pause only when the audio element has actually stopped;
-    // the deferred re-check below applies the same test.
-    if (document.hidden && !video.ended && (!video.paused || auIsPlaying())) return;
-    if (!pipHandoverInProgress()){ beginCallPause('audio-interruption'); return; }
-    // Arm the deferred re-check ONCE, never re-arm it: the 700ms
-    // poll re-enters here on every tick while the context stays
-    // 'interrupted', and resetting the timer each tick would
-    // push the re-check out indefinitely — a genuine call that
-    // stops the video during PiP would then never be recorded.
-    // Once the pending check has run, a later signal may arm a
-    // fresh one.
-    if (audioPipGuardTimer) return;
-    audioPipGuardTimer = setTimeout(function(){
-      audioPipGuardTimer = null;
-      if (state.callPaused || state.userPaused || !state.now) return;
-      if (!audioCtx || audioCtx.state !== 'interrupted') return;
-      if (document.hidden && !video.ended && (!video.paused || auIsPlaying())) return;
-      try { if (pipIsActive() && !video.paused && !video.ended) return; } catch(e){}
-      beginCallPause('audio-interruption');
-    }, 1500);
-  }
-  function onAudioInterruption(){
-    if (!audioCtx) return;
-    if (audioCtx.state === 'interrupted'){ noteAudioInterruption(); return; }
-    if (audioCtx.state === 'running' && state.callPaused) endCallPause('audio-restored');
-  }
-  // Detection poll, the mirror of the resume poll below: if the
-  // statechange event was missed or coalesced while the context
-  // moved to 'interrupted', notice it here instead of playing
-  // through the whole call. beginCallPause re-checks that playback
-  // was actually live, so a stray poll hit cannot invent a pause.
-  setInterval(function(){
-    if (state.callPaused || state.userPaused || !state.now) return;
-    if (!audioCtx || audioCtx.state !== 'interrupted') return;
-    noteAudioInterruption();
-  }, 700);
-  // Safety net for the audio path: on some iOS versions the context
-  // settles back to 'suspended' (not 'running') when a call ends,
-  // and no further statechange fires until it is resumed. While a
-  // call pause is outstanding and SJTV is back in the foreground,
-  // revive the context and, once it is no longer interrupted,
-  // resume the video.
-  setInterval(function(){
-    if (!state.callPaused) return;
-    if (document.hidden) return;
-    if (audioCtx && audioCtx.state === 'interrupted') return;
-    if (state.callPauseReason !== 'audio-interruption') return;
-    if (document.hasFocus && !document.hasFocus()) return;
-    if (audioCtx && audioCtx.state === 'suspended'){
-      try { var pr = audioCtx.resume(); if (pr && typeof pr.catch === 'function') pr.catch(function(){}); } catch(e){}
-      return;
-    }
-    endCallPause('audio-poll');
-  }, 1000);
-  // Backgrounding is not a call and not a PiP request (see the
-  // v63 note above): the exit signals never pause playback and
-  // never record a call pause. All this records is whether
-  // playback was live when the page went away, so onPageBackForCall
-  // can pick the stream back up if the SYSTEM stopped the element
-  // while the page was hidden. A call that arrives while the page
-  // is hidden is caught by the audio-interruption path, which
-  // records its pause there — nothing here needs to, and the
-  // call detection there is unchanged.
-  var hiddenWhilePlaying = false;
-  var hiddenWhilePlayingAt = 0;
-  function onPageHiddenForCall(reason){
-    if (reason !== 'hidden') return;
-    if (!state.now || video.ended || state.userPaused || state.callPaused) return;
-    if (!video.paused){
-      hiddenWhilePlaying = true;
-      hiddenWhilePlayingAt = Date.now();
-    }
-  }
-  function onPageBackForCall(reason){
-    clearTimeout(callPauseHiddenTimer);
-    if (state.callPaused){
-      clearTimeout(callResumeTimer);
-      callResumeTimer = setTimeout(function(){ endCallPause(reason); }, 250);
-      return;
-    }
-    // No call pause outstanding: if playback was live when the
-    // page went away but the system stopped the element while it
-    // was hidden (the OS reclaiming a backgrounded webview, or a
-    // call the audio path never saw), pick the stream back up
-    // instead of leaving it silently paused. A deliberate pause —
-    // on the page or from Control Center — sets userPaused and
-    // is never overridden here.
-    if (document.hidden || !hiddenWhilePlaying) return;
-    hiddenWhilePlaying = false;
-    if (state.userPaused || !state.now || video.ended) return;
-    if (audioCtx && audioCtx.state === 'interrupted') return;
-    if (!video.paused) return;
-    var awayFor = hiddenWhilePlayingAt ? (Date.now() - hiddenWhilePlayingAt) : 0;
-    var ch = state.now;
-    setTimeout(function(){
-      if (state.callPaused || state.userPaused || !state.now || state.now !== ch) return;
-      if (document.hidden) return;
-      if (audioCtx && audioCtx.state === 'interrupted') return;
-      if (!video.paused || video.ended) return;
-      // A long absence expires the live position, exactly like a
-      // long call: reload the channel rather than play a stale
-      // position that will stall.
-      if (awayFor > LONG_PAUSE_MS){
-        remoteKeepMuted = true;
-        if (reloadCurrentChannel()) return;
-      }
-      try { seekToLiveEdge(); } catch(e){}
-      attemptPlay(playSeq, 'background-return');
-    }, 350);
-  }
-  document.addEventListener('visibilitychange', function(){
-    if (document.hidden){ lastHiddenForPipAt = Date.now(); onPageHiddenForCall('hidden'); }
-    else { onPageBackForCall('visible'); onFreezeReturn(); }
-  });
-  window.addEventListener('blur', function(){ onPageHiddenForCall('blur'); });
-  window.addEventListener('focus', function(){ onPageBackForCall('focus'); });
-  window.addEventListener('pageshow', function(){ onPageBackForCall('pageshow'); onFreezeReturn(); });
-  document.addEventListener('resume', function(){ onPageBackForCall('resume'); onFreezeReturn(); });
-  // Freeze and pagehide are exit signals too, and follow the
-  // same rule as hidden/blur (see the v63 note above): never a
-  // pause, never a call pause, no PiP attempt. A freeze only
-  // remembers that playback was live when the page went away; if
-  // the page comes back with the element stopped and no call
-  // pause recorded by the audio path, onFreezeReturn restarts
-  // playback. Pagehide has no handler here at all any more — a
-  // page being unloaded cannot keep playing anyway, and in the
-  // host webview the signal also fires for a plain swipe up,
-  // where it must not touch playback. (The pagehide listener
-  // that saves state lives with the state code and is separate.)
-  var frozeWhilePlaying = false;
-  document.addEventListener('freeze', function(){
-    if (!state.now || video.ended || state.userPaused || state.callPaused) return;
-    if (!video.paused || (state.playedThisSwitch && state.playingSince)) frozeWhilePlaying = true;
-  });
-  function onFreezeReturn(){
-    if (!frozeWhilePlaying) return;
-    frozeWhilePlaying = false;
-    if (state.callPaused || state.userPaused || !state.now || document.hidden) return;
-    if (audioCtx && audioCtx.state === 'interrupted') return;
-    if (!video.paused) return;
-    setTimeout(function(){
-      if (state.callPaused || state.userPaused || !state.now || document.hidden) return;
-      if (audioCtx && audioCtx.state === 'interrupted') return;
-      if (!video.paused || video.ended) return;
-      try { seekToLiveEdge(); } catch(e){}
-      attemptPlay(playSeq, 'freeze-return');
-    }, 350);
-  }
-  // Tapping a call link is an outgoing call started from the page
-  // itself: pause before the Phone app even opens.
-  document.addEventListener('click', function(e){
-    var t = e && e.target;
-    var a = t && t.closest ? t.closest('a[href^="tel:"], a[href^="facetime:"], a[href^="facetime-audio:"]') : null;
-    if (a) beginCallPause('outgoing-call-link');
-  }, true);
-  // The context only reaches 'running' when resume() is called
-  // inside a real user gesture. Playback started by autoplay, by a
-  // ?channel= launch, or by stream events never provides one, so
-  // the context sat in 'suspended' — and iOS never interrupts a
-  // suspended context, which left an incoming call (banner up, page
-  // still visible and focused, no visibility/blur signal at all)
-  // with no working detector. Re-arm on every gesture anywhere on
-  // the page, so by the time any call can arrive the context is
-  // running and interruptible.
-  ['pointerdown', 'touchend'].forEach(function(evtName){
-    document.addEventListener(evtName, function(){ armAudioInterruptions(); }, { capture: true, passive: true });
-  });
+  // Background play (diagnostic build, restoring the October
+  // model): the video element carries the sound, and NOTHING in
+  // this page pauses playback when SJTV leaves the foreground.
+  // There is no call detection of any kind and no handler for
+  // the page going away, losing focus, or being frozen — a
+  // swipe up is simply not an event this page reacts to, so a
+  // channel playing with sound is left entirely to iOS, which
+  // keeps it playing in the background with Control Center
+  // controls, exactly as it did in October. The only pauses
+  // left in the page are deliberate ones (bottom bar, tap zone,
+  // Menu mini-bar, Control Center / media keys), a channel
+  // switch, and a stream error. Trade-off, accepted for this
+  // test: a real phone call will NOT pause SJTV — that is also
+  // the October behaviour. If background play works again on
+  // the phone, call handling can be re-added later in a form
+  // that can only fire on a real call, never on backgrounding;
+  // if it still fails with every pause mechanism gone, no page
+  // code is killing it and the limit is the platform's.
 
-  // Primary audio (v67 — why the v66 shadow still died on
-  // swipe-up): the viewer's test settled the open question —
-  // after swiping up, Control Center showed SJTV only briefly,
-  // then the entry vanished entirely. The media session was not
-  // left paused; it was GONE. Diagnosis: in v66 the element
-  // actually making sound was the <video>, while the <audio>
-  // element ran muted as a shadow. On backgrounding WebKit
-  // stops the video (a hidden page may not play a picture
-  // track), and v66 then unmuted the shadow — but a muted
-  // element has no live audible session for iOS to carry over,
-  // and the unmute raced a page that was already being
-  // suspended, so the session died with the video. The fix
-  // inverts the roles: the AUDIO element is the primary sound
-  // source from the first moment of playback. The video element
-  // is permanently muted and never carries audio; the audio
-  // element loads the same channel stream, plays alongside the
-  // video, and is audible exactly when the viewer has sound on
-  // (the persistent mute preference and the boot-muted launch
-  // apply to it — see applySound / soundIsOn). It follows
-  // channel switches (auStart from playChannel), play/pause
-  // (deliberate and call pauses stop it explicitly via auHold;
-  // every video 'playing' restarts it), mute state, and the
-  // Media Session handlers, and the Now Playing playback state
-  // is computed from it (auIsPlaying), so Control Center is
-  // anchored to the element that is actually audible.
-  // Backgrounding then needs NO handoff at all: the exit
-  // signals (visibilitychange, pagehide, blur, freeze) do
-  // nothing to either element, so the already-audible audio
-  // session simply continues — the one configuration iOS keeps
-  // alive. WebKit still pauses the hidden VIDEO; that is
-  // expected and harmless, and the return path
-  // (onPageBackForCall) resumes the picture at the live edge
-  // when SJTV is visible again. A gentle drift check keeps the
-  // two elements in sync in the foreground. Native HLS only:
-  // where an <audio> element cannot play an .m3u8 (HLS.js/MSE
-  // browsers), the video keeps carrying the sound exactly as
-  // before — see auEnabled.
-  var auEl = null;
-  var auRetryCount = 0;
-  var auRetryTimer = null;
-  var auLastNudgeAt = 0;
-  function auEnabled(){
-    // The audio-primary path needs the channel's raw .m3u8
-    // playable by an <audio> element: native HLS (Safari/iOS).
-    // Everywhere else the video element remains the sound
-    // source and every au* function below is a no-op.
-    return canPlayNativeHls();
-  }
-  function auEnsureEl(){
-    if (auEl) return auEl;
-    try {
-      auEl = document.createElement('audio');
-      auEl.preload = 'auto';
-      auEl.setAttribute('playsinline', '');
-      auEl.setAttribute('aria-hidden', 'true');
-      auEl.style.cssText = 'position:absolute;width:0;height:0;opacity:0;pointer-events:none;';
-      // Attached to the document: a media element that only
-      // exists in JavaScript is not reliably eligible for iOS
-      // background playback or Now Playing registration.
-      var host = document.body || document.documentElement;
-      if (host) host.appendChild(auEl);
-      auEl.addEventListener('playing', function(){
-        auRetryCount = 0;
-        try { holdMediaSession(); } catch(e){}
-      });
-      auEl.addEventListener('pause', auOnPause);
-      auEl.addEventListener('error', auOnError);
-    } catch(e){ auEl = null; }
-    return auEl;
-  }
-  function auIsPlaying(){
-    return !!(auEnabled() && auEl && !auEl.paused && !auEl.ended);
-  }
-  function auSyncMute(){
-    if (!auEl) return;
-    try {
-      // Audible exactly when the viewer has sound on: not muted
-      // by the persistent preference, and past the boot-muted
-      // launch (see soundIsOn). Boot-muted keeps the element
-      // muted — but PLAYING — until he unmutes, so the session
-      // is already live when the sound comes on.
-      if (soundIsOn()){ auEl.muted = false; auEl.volume = 0.9; }
-      else { auEl.muted = true; }
-    } catch(e){}
-  }
-  function auStart(){
-    // Start (or confirm) the audio element on the current
-    // channel, in step with the video. Called from playChannel
-    // on every switch, from the video's 'playing' handler, and
-    // from real gestures.
-    if (!auEnabled()) return;
-    if (!state.now || state.userPaused || state.callPaused || video.ended) return;
-    var el = auEnsureEl();
-    if (!el) return;
-    try {
-      var url = state.now.url;
-      if (!url) return;
-      if (el.getAttribute('src') !== url) el.src = url;
-      auSyncMute();
-      if (el.paused){
-        var p = el.play();
-        if (p && typeof p.catch === 'function') p.catch(function(){});
-      }
-    } catch(e){}
-  }
-  function auHold(){
-    // Stop the audio element: deliberate pause, call pause.
-    // Those paths set their flags first, so auOnPause below can
-    // tell an accounted stop from an unexpected one.
-    if (auEl){ try { auEl.pause(); } catch(e){} }
-  }
-  function auResumeHidden(){
-    // Control Center Play while the page is hidden: resume the
-    // audio element — the only element that can play in a
-    // hidden page, and the session Control Center is showing.
-    // The video is picked back up by the return path when SJTV
-    // becomes visible again.
-    if (!auEnabled() || !state.now) return false;
-    var el = auEnsureEl();
-    if (!el) return false;
-    try {
-      if (!el.getAttribute('src')) el.src = state.now.url;
-      auSyncMute();
-      var p = el.play();
-      if (p && typeof p.catch === 'function') p.catch(function(){});
-      return true;
-    } catch(e){ return false; }
-  }
-  function auScheduleRetry(){
-    if (auRetryCount >= 3) return;
-    auRetryCount++;
-    clearTimeout(auRetryTimer);
-    auRetryTimer = setTimeout(function(){
-      if (!state.now || state.userPaused || state.callPaused) return;
-      if (document.hidden) return;
-      if (!video.paused && !video.ended) auStart();
-    }, 1500);
-  }
-  function auOnPause(){
-    // The audio element stopped. Deliberate and call pauses set
-    // their flags before stopping it, and a hidden page is left
-    // alone entirely: a system stop in the background (a real
-    // call taking the session) is handled by the
-    // audio-interruption path, and nothing may restart audio
-    // behind the viewer's back. What remains is an unexpected
-    // stop in the foreground while the video plays on — restart
-    // the sound.
-    if (document.hidden) return;
-    if (state.userPaused || state.callPaused || state.switching) return;
-    if (!state.now || video.paused || video.ended) return;
-    auScheduleRetry();
-  }
-  function auOnError(){
-    if (document.hidden) return;
-    if (state.userPaused || state.callPaused) return;
-    if (!state.now || video.paused || video.ended) return;
-    auScheduleRetry();
-  }
-  // Foreground sync: the audio and video elements buffer the
-  // same live stream independently and can drift apart (a stall
-  // on one, a retarget on the other). If they separate by more
-  // than about a second, nudge the AUDIO element to the video's
-  // position — the picture is what the viewer is watching. The
-  // nudge is rate-limited so a persistent offset cannot turn
-  // into a seek loop, and it never runs while hidden, where the
-  // video is system-paused and its position is stale.
-  setInterval(function(){
-    if (document.hidden || !auEnabled()) return;
-    if (!auEl || auEl.paused || auEl.ended) return;
-    if (video.paused || video.ended) return;
-    if (state.userPaused || state.callPaused || state.switching) return;
-    try {
-      if (auEl.readyState < 2 || video.readyState < 2) return;
-      var drift = Math.abs((auEl.currentTime || 0) - (video.currentTime || 0));
-      if (drift <= 1.5) return;
-      var now = Date.now();
-      if (now - auLastNudgeAt < 15000) return;
-      auLastNudgeAt = now;
-      auEl.currentTime = video.currentTime;
-      playLog('audio sync: nudged audio to the video position (drift was ' + drift.toFixed(1) + 's)');
-    } catch(e){}
-  }, 4000);
-  // Keep the audio element rolling from real gestures: a tap
-  // that finds a channel playing starts it if a programmatic
-  // start was refused (launches without a tap on the player).
-  ['pointerdown', 'touchend'].forEach(function(evtName){
-    document.addEventListener(evtName, function(){
-      if (!state.now || video.paused || video.ended || state.userPaused) return;
-      auStart();
-    }, { capture: true, passive: true });
-  });
   function onStreamDead(reason){
-    if (state.callPaused) return;
-    // While the page is hidden the video is paused by the system
-    // and cannot start — that is not a dead stream. Death is
-    // judged when the page is visible and the video is back in
-    // charge (the return path's watchdogs still apply).
+    // While the page is hidden, a startup watchdog expiring is
+    // not proof of a dead stream — timers and loading behave
+    // differently in the background, and declaring death there
+    // would skip away from the channel being listened to. Death
+    // is judged when the page is visible again.
     if (document.hidden) return;
     if (fallbackToNative()) return;
     var ch = state.now || state.channels[state.index];
@@ -3385,17 +2687,14 @@
       return;
     }
     if (video.paused){
-      clearCallPauseState();
       state.userPaused = false;
       tryPlay();
     } else {
-      clearCallPauseState();
       state.userPaused = true;
       playSeq++;
       clearPlayTimers();
       hideTapPlay();
       video.pause();
-      try { auHold(); } catch(e){}
     }
     updatePlayIcon();
   }
@@ -3562,7 +2861,7 @@
       // reports the honest state.
       navigator.mediaSession.playbackState = (state.switching && !state.userPaused)
         ? 'playing'
-        : (((video.paused || video.ended) && !auIsPlaying()) ? 'paused' : 'playing');
+        : ((video.paused || video.ended) ? 'paused' : 'playing');
     } catch(e){}
     registerMediaHandlers();
   }
@@ -3570,7 +2869,7 @@
   function holdMediaSession(){
     if (!state.now || !('mediaSession' in navigator)) return;
     try {
-      if ((video.paused || video.ended) && !auIsPlaying()){
+      if (video.paused || video.ended){
 
         setMediaSession(state.now);
       } else {
@@ -3581,9 +2880,7 @@
   }
 
   function pauseDeliberately(){
-    clearCallPauseState();
     state.userPaused = true; state.switching = false; playSeq++; clearPlayTimers(); hideTapPlay(); video.pause();
-    try { auHold(); } catch(e){}
     holdMediaSession();
   }
 
@@ -3622,12 +2919,6 @@
   registerMediaHandlers();
 
   setInterval(function(){ holdMediaSession(); }, 20000);
-  document.addEventListener('visibilitychange', function(){
-    if (!document.hidden) holdMediaSession();
-  });
-  window.addEventListener('pageshow', holdMediaSession);
-  window.addEventListener('focus', holdMediaSession);
-  document.addEventListener('resume', holdMediaSession);
 
   var REMOTE_NEXT_KEYS = ['MediaTrackNext', 'MediaNextTrack', 'NextTrack', 'MediaChannelNext',
     'ChannelUp', 'MediaFastForward', 'FastForward', 'MediaSkipForward', 'SkipForward', 'TrackNext'];
@@ -3705,8 +2996,6 @@
   }, { passive: false });
 
   $('tapPlay').addEventListener('click', function(){
-    // A deliberate tap overrides a call pause (see attemptPlay).
-    clearCallPauseState();
     state.userPaused = false;
     endBoot(true);
     hideTapPlay();
@@ -3726,8 +3015,6 @@
     attemptPlay(playSeq, 'tap-to-play');
   });
   $('soundPill').addEventListener('click', function(){
-    // A deliberate tap overrides a call pause (see attemptPlay).
-    clearCallPauseState();
     soundOn = true;
     applySound();
     state.interacted = true;
@@ -3740,21 +3027,13 @@
   // playChannel) and the "Tap for sound" pill stays hidden;
   // toggling applies to the currently playing channel immediately,
   // with no reload.
-  // Sound routing (v67): soundIsOn() is the viewer's sound state
-  // — not muted by preference and past the boot-muted launch —
-  // and applySound() routes it to whichever element carries the
-  // audio: the dedicated audio element where native HLS is
-  // available (the video element stays permanently muted there),
-  // the video element everywhere else.
+  // soundIsOn() is the viewer's sound state — not muted by
+  // preference and past the boot-muted launch — and applySound()
+  // applies it to the video element, which carries the sound.
   function soundIsOn(){ return !state.mutePref && soundOn; }
   function applySound(){
-    if (auEnabled()){
-      video.muted = true;
-      auSyncMute();
-    } else {
-      video.muted = !soundIsOn();
-      if (soundIsOn()) video.volume = 0.9;
-    }
+    video.muted = !soundIsOn();
+    if (soundIsOn()) video.volume = 0.9;
     if (boot.phase === 3 && soundIsOn()){
       boot.phase = 0;
       boot.muted = false;
@@ -4067,31 +3346,6 @@
     b.title = on ? 'Exit picture in picture' : 'Picture in picture';
     b.setAttribute('aria-label', on ? 'Exit picture in picture' : 'Picture in picture');
   }
-  function enterPip(auto){
-    var fail = function(){ if (!auto) toast('Picture-in-picture is not available for this stream in this browser.'); };
-    try {
-      video.disablePictureInPicture = false;
-      if (typeof video.requestPictureInPicture === 'function' && !video.disablePictureInPicture){
-        var p = video.requestPictureInPicture();
-        if (p && p.then) p.then(syncPipUI).catch(fail); else syncPipUI();
-        return;
-      }
-      if (typeof video.webkitSetPresentationMode === 'function'){
-        video.webkitSetPresentationMode('picture-in-picture');
-        setTimeout(syncPipUI, 80);
-        return;
-      }
-      fail();
-    } catch(e){ fail(); }
-  }
-  function exitPip(){
-    try {
-      if (document.pictureInPictureElement){ document.exitPictureInPicture().catch(function(){}); }
-      else if (typeof video.webkitSetPresentationMode === 'function'){ video.webkitSetPresentationMode('inline'); }
-    } catch(e){}
-    setTimeout(syncPipUI, 80);
-  }
-
   function armPipReady(){
     try { video.disablePictureInPicture = false; } catch(e){}
     try {
@@ -4103,78 +3357,12 @@
   }
   video.addEventListener('playing', armPipReady);
 
-  var autoPipLatched = false;
-  var lastAutoPipAttemptAt = 0;
-  function resetAutoPipLatch(){ autoPipLatched = false; }
-  // True while an auto-PiP request is still settling: the webkit
-  // presentation change is asynchronous, so for a couple of
-  // seconds after the request the call-pause gate treats
-  // backgrounding as a handover in progress, not a call.
-  function pipAttemptInFlight(){
-    return lastAutoPipAttemptAt > 0 && (Date.now() - lastAutoPipAttemptAt) < 2000;
-  }
-  // Kept with the PiP controls, but since v63 no exit signal
-  // calls it: backgrounding leaves playback running (background
-  // audio) instead of attempting PiP.
-  function tryAutoPip(){
-    try {
-      if (state.callPaused) return;
-      if (autoPipLatched) return;
-      if (!state.now || video.paused || video.ended) return;
-      if (pipIsActive()) return;
-      autoPipLatched = true;
-      lastAutoPipAttemptAt = Date.now();
-
-      armPipReady();
-      enterPip(true);
-      // If the request did not take — iOS can drop one issued
-      // while the page was already too far into backgrounding —
-      // unlatch, so a later exit signal (pagehide usually follows
-      // visibilitychange) gets a second try instead of none.
-      setTimeout(function(){
-        try { if (!pipIsActive() && document.hidden) autoPipLatched = false; } catch(e){}
-      }, 1500);
-    } catch(e){   }
-  }
-  // PiP engaging settles the backgrounding question: cancel any
-  // exit-signal call pause still pending, and if one was recorded
-  // during the handover race (its exitPip call landed before the
-  // presentation change completed, so PiP engaged anyway) while
-  // the video plays on in PiP, clear it — a genuine call stops
-  // the element in PiP, so a playing PiP is never a call pause.
-  // Left latched, that state would block attemptPlay and defer
-  // its own resume for as long as the page stays hidden.
-  function onPipEngaged(){
-    syncPipUI();
-    try { if (!pipIsActive()) return; } catch(e){ return; }
-    // Primary audio (v67): PiP does not stand the audio element
-    // down — it is the sound source in PiP too, since the video
-    // element itself is permanently muted.
-    clearTimeout(callPauseHiddenTimer);
-    setTimeout(function(){
-      if (!state.callPaused) return;
-      var r = state.callPauseReason;
-      if (r !== 'hidden' && r !== 'blur' && r !== 'freeze' && r !== 'pagehide') return;
-      try { if (pipIsActive() && !video.paused && !video.ended) clearCallPauseState(); } catch(e){}
-    }, 600);
-  }
-  video.addEventListener('enterpictureinpicture', onPipEngaged);
+  // Picture-in-picture is iOS's own handover (fullscreen, then
+  // swipe up); no page code requests it on backgrounding, and
+  // nothing here touches playback when it engages or leaves.
+  video.addEventListener('enterpictureinpicture', syncPipUI);
   video.addEventListener('leavepictureinpicture', syncPipUI);
-  video.addEventListener('webkitpresentationmodechanged', onPipEngaged);
-
-  // No exit signal attempts PiP any more (see the v63 note with
-  // the call-pause code): a swipe up from the inline player just
-  // backgrounds the stream, which keeps playing as audio. The
-  // latch reset stays so the state is clean if an attempt is
-  // ever reintroduced; fullscreen -> swipe-up PiP is iOS's own
-  // handover and needs no listener here.
-  document.addEventListener('visibilitychange', function(){
-    if (!document.hidden) resetAutoPipLatch();
-  });
-
-  window.addEventListener('focus', resetAutoPipLatch);
-  window.addEventListener('pageshow', resetAutoPipLatch);
-  document.addEventListener('resume', resetAutoPipLatch);
+  video.addEventListener('webkitpresentationmodechanged', syncPipUI);
 
   var stageWrap = $('stageWrap');
   var isStuck = false;
@@ -4257,7 +3445,7 @@
   // open Menu with its mini-bar controls, so the video stays visible
   // instead of sitting hidden behind the panel. The stage element itself never moves in
   // the DOM — only its positioning changes — so playback is never
-  // interrupted; the wrap keeps a same-height placeholder so the
+  // stopped; the wrap keeps a same-height placeholder so the
   // sticky top block and the channel list don't jump. Closing the
   // Menu (any route: button, outside tap, Escape, or picking an item)
   // undocks and hands the stage back to the normal stuck-pin logic.
